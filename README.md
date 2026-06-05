@@ -235,7 +235,7 @@ A reproducible benchmark harness lives in `benchmarks/` and measures ingestion (
 
 ## Status and Known Limitations
 
-NeuralForge is in active development. The architecture, GPU graph algorithms, layered retrieval, NeMo Guardrails integration, and a **1,006-test suite (34 modules)** are in place; several operational edges are still being hardened, tracked against [docs/CURRENT_API_CONTRACT.md](docs/CURRENT_API_CONTRACT.md):
+NeuralForge is in active development. The architecture, GPU graph algorithms, layered retrieval, NeMo Guardrails integration, and a **1,006-test suite (34 modules, all passing locally)** are in place; several operational edges are still being hardened, tracked against [docs/CURRENT_API_CONTRACT.md](docs/CURRENT_API_CONTRACT.md):
 
 - **API contract:** the current API is served under `/api/*` and `/v1/*`. Some example scripts and older snippets reference a prior `/api/v1/*` contract and are being migrated; the contract doc lists current routes and a migration map.
 - **Qdrant:** a fresh volume currently expects collection initialization; automatic init is in progress.
@@ -260,7 +260,7 @@ neuralforge/
     mcp/              # Model Context Protocol integration
   triton/models/      # Triton model configs (embedding, reranker)
   examples/           # 8 standalone quickstart scripts
-  tests/              # 1,006 tests across 34 modules
+  tests/              # 1,006 passing tests across 34 modules
   benchmarks/         # Performance measurement harness
   docs/               # Architecture, guides, NVIDIA stack docs
 ```
