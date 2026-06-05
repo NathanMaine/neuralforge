@@ -6,7 +6,7 @@
   <h1 align="center">NeuralForge</h1>
   <p align="center"><strong>Your experts. Your GPU. Your data never leaves.</strong></p>
   <p align="center">
-    NeuralForge gives every GPU owner a team of domain experts on their desk — aligned to their research, tracking their field, always available, never forgetting.
+    NeuralForge gives every GPU owner a team of domain experts on their desk, aligned to their research, tracking their field, always available, never forgetting.
   </p>
 </p>
 
@@ -26,6 +26,8 @@
 </p>
 
 ---
+
+> **Status: active development / reference architecture (not a turnkey deploy yet).** The architecture, GPU graph algorithms, layered retrieval engine, and a 1,006-test suite are built, but NeuralForge does **not yet run cleanly end-to-end from a fresh clone.** Known gaps in the current quickstart: some examples reference a prior `/api/v1/*` contract being migrated, Qdrant collections need manual init, and Triton requires model-artifact setup. Treat this as a serious work-in-progress reference, not a finished product. See [Status and Known Limitations](#status-and-known-limitations) for specifics.
 
 ## What Makes This Different
 
@@ -101,7 +103,7 @@ bash check_env.sh
 docker compose up -d
 ```
 
-That's it. Four GPU-accelerated containers, health-checked and ready.
+This is the intended deployment. Note: a fresh clone currently has setup gaps (Qdrant collection init, Triton model artifacts, and some examples referencing a prior API contract). See Status and Known Limitations below before expecting a clean first run.
 
 ---
 
@@ -110,13 +112,15 @@ That's it. Four GPU-accelerated containers, health-checked and ready.
 ```python
 import httpx
 
-# Add Tim Dettmers' blog as a knowledge source
-resp = httpx.post("http://localhost:8090/api/v1/ingest", json={
-    "source_type": "blog",
-    "source_url": "https://timdettmers.com",
-    "expert_name": "Tim Dettmers",
+# Add Tim Dettmers' blog as a knowledge source (current contract: POST /api/ingest/blog)
+resp = httpx.post("http://localhost:8090/api/ingest/blog", json={
+    "url": "https://timdettmers.com",
+    "name": "Tim Dettmers",
+    "creator": "Tim Dettmers",
+    "strategy": "auto",
+    "max_articles": 50,
 })
-print(resp.json()["job_id"])
+print(resp.json())
 ```
 
 Or use the CLI examples:
@@ -137,9 +141,13 @@ python examples/ingest_documents.py --folder ./papers --expert "Research Team"
 ## Ask Your Knowledge Base
 
 ```bash
-curl -X POST http://localhost:8090/api/v1/query \
+# Retrieve layered context (returns search context, not a generated answer)
+curl "http://localhost:8090/api/search?q=What+is+LoRA+and+why+does+it+work&layers=3"
+
+# Or get a generated answer via the OpenAI-compatible endpoint
+curl -X POST http://localhost:8090/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"query": "What is LoRA and why does it work?", "include_graph_context": true}'
+  -d '{"messages": [{"role": "user", "content": "What is LoRA and why does it work?"}]}'
 ```
 
 Every response flows through 4 context layers:
@@ -221,18 +229,21 @@ Every query passes through NeMo Guardrails -- three rail types protecting the pi
 
 ## Benchmarks
 
-Performance measured on representative hardware. Ingestion = blog with 50 articles. Search = single query with graph context. Graph = PageRank over 10K-node graph.
-
-| Hardware | Ingestion | Search (p95) | Graph PageRank | VRAM Used |
-|:---|:---:|:---:|:---:|:---:|
-| DGX Spark (GB10, 128GB) | -- | -- | -- | -- |
-| H100 (80GB) | -- | -- | -- | -- |
-| RTX 4090 (24GB) | -- | -- | -- | -- |
-| RTX 3090 (24GB) | -- | -- | -- | -- |
-
-*Benchmarks in progress. Hardware sponsors welcome.*
+A reproducible benchmark harness lives in `benchmarks/` and measures ingestion (blog with 50 articles), search p95 (single query with graph context), and GPU PageRank over a 10K-node graph, writing results to `benchmarks/results/`. Measured numbers are in progress and will be published here rather than estimated; target hardware is the DGX Spark (GB10, 128GB) and RTX 4090 (24GB).
 
 ---
+
+## Status and Known Limitations
+
+NeuralForge is in active development. The architecture, GPU graph algorithms, layered retrieval, NeMo Guardrails integration, and a **1,006-test suite (34 modules)** are in place; several operational edges are still being hardened, tracked against [docs/CURRENT_API_CONTRACT.md](docs/CURRENT_API_CONTRACT.md):
+
+- **API contract:** the current API is served under `/api/*` and `/v1/*`. Some example scripts and older snippets reference a prior `/api/v1/*` contract and are being migrated; the contract doc lists current routes and a migration map.
+- **Qdrant:** a fresh volume currently expects collection initialization; automatic init is in progress.
+- **Triton:** embedding and reranking require the model artifacts described in the docs; a preflight check is being added.
+- **/health:** top-level status can report healthy while a dependency (for example Qdrant) is degraded; health semantics are being tightened.
+- **Guardrails:** NeMo Guardrails are optional at runtime; when disabled, `/health` reflects it.
+
+This is a single-author reference platform, not a turnkey product. Issues and PRs welcome.
 
 ## Project Structure
 
@@ -249,7 +260,7 @@ neuralforge/
     mcp/              # Model Context Protocol integration
   triton/models/      # Triton model configs (embedding, reranker)
   examples/           # 8 standalone quickstart scripts
-  tests/              # Full test suite
+  tests/              # 1,006 tests across 34 modules
   benchmarks/         # Performance measurement harness
   docs/               # Architecture, guides, NVIDIA stack docs
 ```

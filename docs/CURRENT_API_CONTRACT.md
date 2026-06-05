@@ -1,0 +1,596 @@
+# NeuralForge Current API Contract
+
+Date: 2026-04-28
+
+This document records the API surface implemented in the local codebase at the time of analysis. It is intended to be the source of truth while README, examples, and older `/api/v1/*` references are corrected or compatibility aliases are added.
+
+## Source Of Truth
+
+The route inventory below is derived from FastAPI route decorators in:
+
+- [forge/api/main.py](../forge/api/main.py)
+- [forge/api/routes/dashboard.py](../forge/api/routes/dashboard.py)
+- [forge/api/routes/events.py](../forge/api/routes/events.py)
+- [forge/api/routes/graph.py](../forge/api/routes/graph.py)
+- [forge/api/routes/ingest.py](../forge/api/routes/ingest.py)
+- [forge/api/routes/proxy.py](../forge/api/routes/proxy.py)
+- [forge/api/routes/search.py](../forge/api/routes/search.py)
+- [forge/mcp/transport.py](../forge/mcp/transport.py)
+
+## Health And Static Routes
+
+### `GET /`
+
+Purpose: serves the dashboard `index.html` when the web UI exists. Otherwise returns a simple JSON message.
+
+Implemented in: [forge/api/main.py](../forge/api/main.py)
+
+### `GET /health`
+
+Purpose: reports app version and dependency status for Qdrant, graph, guardrails, and scheduler.
+
+Implemented in: [forge/api/main.py](../forge/api/main.py)
+
+Known issue: top-level `status` currently returns `healthy` even when Qdrant reports red.
+
+## Dashboard Routes
+
+### `GET /api/dashboard`
+
+Purpose: returns graph stats, knowledge-base chunk count, Qdrant status, guardrails status, scheduler status, and scheduled jobs.
+
+Implemented in: [forge/api/routes/dashboard.py](../forge/api/routes/dashboard.py)
+
+### `GET /api/experts`
+
+Purpose: lists expert nodes from the graph with Qdrant chunk counts and edge counts.
+
+Implemented in: [forge/api/routes/dashboard.py](../forge/api/routes/dashboard.py)
+
+### `GET /api/expert/{slug}`
+
+Purpose: returns detailed expert information by slug, including graph connections and authority rankings.
+
+Implemented in: [forge/api/routes/dashboard.py](../forge/api/routes/dashboard.py)
+
+## Search Route
+
+### `GET /api/search`
+
+Purpose: performs layered context retrieval and vector search with optional BM25 keyword boosting.
+
+Implemented in: [forge/api/routes/search.py](../forge/api/routes/search.py)
+
+Query parameters:
+
+- `q`: required string search query.
+- `limit`: integer, default configured by `SEARCH_DEFAULT_LIMIT`, max 100.
+- `expert`: optional expert/creator filter.
+- `max_tokens`: context token budget, default 4000.
+- `layers`: max context layer depth from 0 to 3.
+- `compress`: boolean to apply compression to layer 2.
+
+Returns:
+
+- Query text.
+- Extracted keywords.
+- Search results.
+- Layered context fields: `layer_0`, `layer_1`, `layer_2`, `layer_3`, `total_tokens`, `layers_used`, `experts_referenced`, and `assembled`.
+
+Important distinction:
+
+- This endpoint returns search/context, not a generated answer.
+- Generated answers are routed through `POST /v1/chat/completions`.
+
+## Ingestion Routes
+
+All ingestion routes are mounted under `/api/ingest`.
+
+### `POST /api/ingest/documents`
+
+Purpose: uploads and ingests a document.
+
+Implemented in: [forge/api/routes/ingest.py](../forge/api/routes/ingest.py)
+
+Request type: multipart form data.
+
+Fields:
+
+- `file`: required upload file.
+- `creator`: optional form field, default `upload`.
+- `title`: optional form field.
+
+Supported extensions are taken from `LOADERS` in [forge/ingest/document_loader.py](../forge/ingest/document_loader.py).
+
+Current behavior:
+
+- Saves upload to a temp file.
+- Loads/extracts document text.
+- Scrubs PII.
+- Chunks text.
+- Calls `ingest_chunks()`.
+- Publishes an `ingest_complete` event.
+
+Known issue:
+
+- The route calls `ingest_chunks()` directly, so graph expert nodes may not be created unless sync is added.
+
+### `POST /api/ingest/blog`
+
+Purpose: scrapes and ingests blog content from a configured URL.
+
+Implemented in: [forge/api/routes/ingest.py](../forge/api/routes/ingest.py)
+
+JSON body:
+
+```json
+{
+  "url": "https://example.com",
+  "name": "Example Blog",
+  "creator": "Example Author",
+  "strategy": "auto",
+  "max_articles": 50
+}
+```
+
+Known issue:
+
+- The underlying scraper uses blocking `requests` and `time.sleep()` inside an async path.
+- The scraper ultimately calls `ingest_chunks()` directly.
+
+### `GET /api/ingest/sources`
+
+Purpose: lists configured blog/content sources from `sources.json`.
+
+Implemented in: [forge/api/routes/ingest.py](../forge/api/routes/ingest.py)
+
+### `POST /api/ingest/sources`
+
+Purpose: adds a configured blog/content source.
+
+Implemented in: [forge/api/routes/ingest.py](../forge/api/routes/ingest.py)
+
+JSON body:
+
+```json
+{
+  "url": "https://example.com",
+  "name": "Example Blog",
+  "creator": "Example Author",
+  "strategy": "auto"
+}
+```
+
+### `POST /api/ingest/conversations`
+
+Purpose: uploads and mines a conversation file.
+
+Implemented in: [forge/api/routes/ingest.py](../forge/api/routes/ingest.py)
+
+Request type: multipart form data.
+
+Fields:
+
+- `file`: required upload file.
+- `creator`: optional form field, default `conversation`.
+- `title`: optional form field.
+- `fmt`: optional format override.
+
+Known issue:
+
+- Entity/edge extraction returns an edge count but does not persist graph edges.
+
+### `POST /api/ingest/auto-capture`
+
+Purpose: ingests a list of chat messages through a zero-config capture endpoint.
+
+Implemented in: [forge/api/routes/ingest.py](../forge/api/routes/ingest.py)
+
+JSON body:
+
+```json
+{
+  "messages": [
+    {"role": "user", "content": "message text"}
+  ],
+  "creator": "auto-capture",
+  "title": "Optional title",
+  "source": "auto-capture"
+}
+```
+
+Known issue:
+
+- Calls `ingest_chunks()` directly.
+- Stores process-local auto-capture stats only.
+
+### `GET /api/ingest/auto-capture/status`
+
+Purpose: returns process-local auto-capture stats.
+
+Implemented in: [forge/api/routes/ingest.py](../forge/api/routes/ingest.py)
+
+## Event Routes
+
+### `GET /api/events`
+
+Purpose: server-sent event stream for real-time UI updates.
+
+Implemented in: [forge/api/routes/events.py](../forge/api/routes/events.py)
+
+### `GET /api/events/recent`
+
+Purpose: returns recent in-memory events.
+
+Implemented in: [forge/api/routes/events.py](../forge/api/routes/events.py)
+
+Query parameters:
+
+- `limit`: integer, default 50.
+
+Known limitation:
+
+- Events are process-local and in-memory.
+
+## Graph Routes
+
+All graph routes are mounted under `/api/graph`.
+
+### `POST /api/graph/nodes`
+
+Purpose: creates a graph node.
+
+JSON body:
+
+```json
+{
+  "name": "Node name",
+  "node_type": "expert",
+  "description": "Optional description",
+  "metadata": {}
+}
+```
+
+### `GET /api/graph/nodes`
+
+Purpose: lists graph nodes.
+
+Query parameters:
+
+- `node_type`: optional node type.
+- `q`: optional name search.
+- `limit`: integer, default 100, max 1000.
+
+### `GET /api/graph/nodes/{node_id}`
+
+Purpose: returns a single graph node by ID.
+
+### `PATCH /api/graph/nodes/{node_id}`
+
+Purpose: updates node description or metadata.
+
+### `POST /api/graph/edges`
+
+Purpose: creates a graph edge.
+
+JSON body:
+
+```json
+{
+  "source_id": "source-node-id",
+  "target_id": "target-node-id",
+  "edge_type": "related_to",
+  "weight": 1.0,
+  "confidence": 1.0,
+  "source": "manual",
+  "evidence": [],
+  "metadata": {}
+}
+```
+
+### `PATCH /api/graph/edges/{edge_id}`
+
+Purpose: updates edge weight, confidence, evidence, or metadata.
+
+### `DELETE /api/graph/edges/{edge_id}`
+
+Purpose: permanently deletes an edge.
+
+### `GET /api/graph/traverse`
+
+Purpose: BFS traversal from a graph node.
+
+Query parameters:
+
+- `node_id`: required node ID.
+- `depth`: integer from 1 to 10.
+- `edge_types`: optional comma-separated edge types.
+- `as_of`: optional ISO date for temporal filtering.
+
+### `GET /api/graph/contradictions`
+
+Purpose: returns contradiction relationships.
+
+Query parameters:
+
+- `topic`: optional topic filter.
+
+### `GET /api/graph/experts-for`
+
+Purpose: ranks experts by authority for a topic.
+
+Query parameters:
+
+- `topic`: required string.
+
+### `GET /api/graph/rankings`
+
+Purpose: alias-style route for expert rankings by topic.
+
+Query parameters:
+
+- `topic`: required string.
+
+### `GET /api/graph/pagerank`
+
+Purpose: computes PageRank scores for graph nodes.
+
+### `GET /api/graph/communities`
+
+Purpose: detects communities with Louvain.
+
+### `GET /api/graph/shortest-path`
+
+Purpose: finds shortest path between two graph nodes.
+
+Query parameters:
+
+- `source`: required source node ID.
+- `target`: required target node ID.
+
+### `GET /api/graph/timeline`
+
+Purpose: returns edges created or modified since a date.
+
+Query parameters:
+
+- `since`: required ISO date string.
+- `topic`: optional topic filter.
+
+### `GET /api/graph/stats`
+
+Purpose: returns graph statistics.
+
+## OpenAI-Compatible Proxy Routes
+
+### `GET /v1/models`
+
+Purpose: lists the configured NeuralForge/NIM model in OpenAI-compatible format.
+
+Implemented in: [forge/api/routes/proxy.py](../forge/api/routes/proxy.py)
+
+### `POST /v1/chat/completions`
+
+Purpose: OpenAI-compatible chat completion route with automatic RAG context injection and optional guardrails.
+
+Implemented in: [forge/api/routes/proxy.py](../forge/api/routes/proxy.py)
+
+Important behavior:
+
+- Extracts the last user message as the query.
+- Runs input guardrails when enabled.
+- Retrieves layered context.
+- Injects context as a system message after existing system messages.
+- Calls NIM.
+- Runs output guardrails when enabled.
+- Adds `neuralforge_provenance` if experts were referenced.
+
+Bypass behavior:
+
+- Header: `X-NeuralForge-Bypass: true`
+- Current behavior: skips RAG injection and guardrails.
+- Risk: should be constrained to local debug mode or authenticated internal use.
+
+Minimal request:
+
+```json
+{
+  "messages": [
+    {"role": "user", "content": "What do we know about LoRA?"}
+  ],
+  "max_tokens": 1000,
+  "temperature": 0.7,
+  "stream": false
+}
+```
+
+## MCP Route
+
+### `POST /mcp`
+
+Purpose: JSON-RPC 2.0 transport for MCP initialize, tools/list, and tools/call.
+
+Implemented in: [forge/mcp/transport.py](../forge/mcp/transport.py)
+
+Important tools:
+
+- `search_experts`
+- `list_experts`
+- `stats`
+- `get_context`
+- `add_node`
+- `add_edge`
+- `update_edge`
+- `expire_edge`
+- `query_graph`
+- `traverse_graph`
+- `find_contradictions`
+- `find_experts_for`
+- `graph_timeline`
+- `pagerank`
+- `communities`
+- `shortest_path`
+- `auto_capture_status`
+
+Known risk:
+
+- Mutation tools are available over `/mcp` without an authentication boundary in the current route layer.
+
+## Stale Endpoint Migration Map
+
+### Generic ingestion
+
+Old:
+
+```text
+POST /api/v1/ingest
+```
+
+Current equivalents:
+
+- Blog ingestion: `POST /api/ingest/blog`
+- Document upload: `POST /api/ingest/documents`
+- Conversation upload: `POST /api/ingest/conversations`
+- Auto-capture: `POST /api/ingest/auto-capture`
+
+No direct current equivalent was found for generic YouTube or arXiv ingestion through the API.
+
+### Upload ingestion
+
+Old:
+
+```text
+POST /api/v1/ingest/upload
+```
+
+Current:
+
+```text
+POST /api/ingest/documents
+```
+
+Field migration:
+
+- Old `expert_name` should become `creator`.
+- Old `tags` is not currently consumed by the implemented route.
+
+### Query endpoint
+
+Old:
+
+```text
+POST /api/v1/query
+```
+
+Current options:
+
+- Search/context only: `GET /api/search?q=...`
+- Generated answer: `POST /v1/chat/completions`
+
+### Graph authority
+
+Old:
+
+```text
+GET /api/v1/graph/authority
+```
+
+Current:
+
+```text
+GET /api/graph/experts-for?topic=...
+GET /api/graph/rankings?topic=...
+```
+
+### PageRank
+
+Old:
+
+```text
+GET /api/v1/graph/pagerank
+```
+
+Current:
+
+```text
+GET /api/graph/pagerank
+```
+
+### Communities
+
+Old:
+
+```text
+GET /api/v1/graph/communities
+```
+
+Current:
+
+```text
+GET /api/graph/communities
+```
+
+### Experts list
+
+Old:
+
+```text
+GET /api/v1/experts
+```
+
+Current:
+
+```text
+GET /api/experts
+```
+
+### Shortest path
+
+Old:
+
+```text
+GET /api/v1/graph/path?source=...&target=...
+```
+
+Current:
+
+```text
+GET /api/graph/shortest-path?source=...&target=...
+```
+
+### Traverse
+
+Old:
+
+```text
+GET /api/v1/graph/traverse
+```
+
+Current:
+
+```text
+GET /api/graph/traverse
+```
+
+### Contradictions
+
+Old:
+
+```text
+GET /api/v1/graph/contradictions
+```
+
+Current:
+
+```text
+GET /api/graph/contradictions
+```
+
+## Contract Stabilization Recommendations
+
+1. Decide whether `/api/v1/*` will be supported.
+2. If yes, implement aliases and test them.
+3. If no, remove or update all stale references.
+4. Add route inventory tests.
+5. Add an example smoke test that exercises one endpoint from each major group.
+6. Keep this file updated whenever route behavior changes.

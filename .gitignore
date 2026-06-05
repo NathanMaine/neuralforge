@@ -51,3 +51,7 @@ htmlcov/
 # Benchmarks results (keep structure, ignore outputs)
 benchmarks/results/*.json
 benchmarks/results/*.csv
+
+# Private working notes (never publish)
+docs/LOCAL_*.md
+docs/RESEARCH.md
