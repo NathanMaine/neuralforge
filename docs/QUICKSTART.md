@@ -1,6 +1,8 @@
 # NeuralForge Quickstart
 
-From zero to a running knowledge platform in 5 minutes.
+From zero to a running knowledge platform.
+
+> **Note:** NeuralForge is in active development and does not yet run cleanly end-to-end from a fresh clone. Qdrant collection init, Triton model artifacts, and some example scripts that reference a prior `/api/v1` contract are being migrated. See the repo Status section and [CURRENT_API_CONTRACT.md](CURRENT_API_CONTRACT.md).
 
 ---
 
@@ -111,9 +113,9 @@ python examples/query_experts.py --query "What is LoRA and why does it work?"
 Or with curl:
 
 ```bash
-curl -X POST http://localhost:8090/api/v1/query \
+curl -X POST http://localhost:8090/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"query": "Explain quantization trade-offs"}'
+  -d '{"messages": [{"role": "user", "content": "Explain quantization trade-offs"}]}'
 ```
 
 ---
