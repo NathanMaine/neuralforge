@@ -405,8 +405,9 @@ async def scrape_blog(
     -------
     dict
         Summary with ``source``, ``discovered``, ``extracted``,
-        ``ingested``, ``skipped``, and ``failed`` (articles not fully
-        stored; they are retried on the next run) counts.
+        ``ingested``, ``skipped``, ``unfetched`` (the part of ``skipped``
+        that could not be fetched or extracted), and ``failed`` (articles
+        not fully stored; they are retried on the next run) counts.
     """
     base_url = source["url"]
     creator = source["creator"]
@@ -421,6 +422,7 @@ async def scrape_blog(
     ingested = 0
     skipped = 0
     failed = 0
+    unfetched = 0
 
     for url in article_urls[:max_articles]:
         # Polite delay
@@ -430,6 +432,7 @@ async def scrape_blog(
         article = await asyncio.to_thread(extract_article, url)
         if article is None:
             skipped += 1
+            unfetched += 1
             continue
 
         # Dedup by content hash
@@ -474,6 +477,7 @@ async def scrape_blog(
         "ingested": ingested,
         "skipped": skipped,
         "failed": failed,
+        "unfetched": unfetched,
     }
     logger.info("Scrape complete for %s: %s", name, summary)
     return summary

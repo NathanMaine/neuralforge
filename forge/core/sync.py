@@ -115,11 +115,13 @@ class DataSync:
 
         Returns ``True`` when a node was created.
         """
-        if self.graph.has_expert(creator):
-            return False
-        self.graph.add_expert(creator, source_type=source_type)
-        self.graph.store.save()
-        return True
+        created = not self.graph.has_expert(creator)
+        if created:
+            self.graph.add_expert(creator, source_type=source_type)
+        # Also covers a node whose earlier save failed.
+        if created or self.graph.store.unsaved:
+            self.graph.store.save()
+        return created
 
     # ------------------------------------------------------------------
     # Consistency checks

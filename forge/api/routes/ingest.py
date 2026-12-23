@@ -67,6 +67,25 @@ def _require_stored(chunks: int, ingested: int) -> None:
         )
 
 
+def _require_blog_stored(result: dict, url: str) -> None:
+    """Raise 502 unless something was stored or was already there."""
+    failed = result.get("failed", 0)
+    duplicates = result.get("skipped", 0) - result.get("unfetched", 0)
+    if result.get("ingested", 0) or (duplicates and not failed):
+        return
+    if failed:
+        reason = (
+            f"{failed} of {result.get('extracted', failed)} extracted articles "
+            "failed. Check that Triton and Qdrant are reachable; retrying is safe."
+        )
+    else:
+        reason = (
+            f"no article could be fetched from {url} "
+            f"({result.get('discovered', 0)} discovered)."
+        )
+    raise HTTPException(status_code=502, detail=f"Nothing was stored: {reason}")
+
+
 # --- Document upload ---
 
 @router.post("/documents")
@@ -152,16 +171,7 @@ async def trigger_blog_scrape(req: BlogScrapeRequest):
         "strategy": req.strategy,
     }
     result = await scrape_blog(source, max_articles=req.max_articles)
-    failed = result.get("failed", 0)
-    if failed and not result.get("ingested", 0):
-        raise HTTPException(
-            status_code=502,
-            detail=(
-                f"Nothing was stored: {failed} of {result.get('extracted', failed)} "
-                "extracted articles failed. Check that Triton and Qdrant are "
-                "reachable; retrying is safe."
-            ),
-        )
+    _require_blog_stored(result, req.url)
 
     from forge.api.routes.events import publish_event
     publish_event("ingest_complete", {
@@ -219,6 +229,8 @@ async def upload_conversation(
         fmt=fmt,
     )
     chunk_count = result.get("chunks", 0)
+    if not chunk_count:
+        raise HTTPException(status_code=400, detail="No messages could be parsed from the file")
     _require_stored(chunk_count, result.get("ingested", 0))
     result["failed"] = chunk_count - result.get("ingested", 0)
 

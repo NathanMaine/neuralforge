@@ -37,3 +37,8 @@ def test_api_runs_a_single_worker_process():
     # hold a private copy, overwrite each other's files and repeat every job.
     command = next(ln for ln in _dockerfile_instructions() if ln.startswith("CMD ["))
     assert '"--workers", "1"' in command or "--workers" not in command
+
+
+def test_the_unprivileged_user_owns_the_app_directory():
+    # Graph files, logs and sources.json are written under /app at runtime.
+    assert any("chown -R rapids:conda /app" in ln for ln in _dockerfile_instructions())

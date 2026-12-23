@@ -55,6 +55,8 @@ class GraphStore:
 
         self.nodes_df = self._load_or_create(self._nodes_path, _NODE_COLUMNS)
         self.edges_df = self._load_or_create(self._edges_path, _EDGE_COLUMNS)
+        # Set while a node exists only in memory; cleared by a successful save.
+        self.unsaved = False
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -147,6 +149,7 @@ class GraphStore:
         self.nodes_df = pd.concat(
             [self.nodes_df, pd.DataFrame([row])], ignore_index=True
         )
+        self.unsaved = True
         return Node(
             id=node_id,
             name=name,
@@ -347,6 +350,7 @@ class GraphStore:
         """Write DataFrames to Parquet files."""
         self.nodes_df.to_parquet(self._nodes_path, index=False)
         self.edges_df.to_parquet(self._edges_path, index=False)
+        self.unsaved = False
 
     # ------------------------------------------------------------------
     # Stats

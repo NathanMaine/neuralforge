@@ -8,10 +8,14 @@ import csv
 import io
 import logging
 import os
+import threading
 from pathlib import Path
 from typing import Optional
 
 logger = logging.getLogger(__name__)
+
+# PyMuPDF does not support multithreaded use, and uploads parse in threads.
+_PDF_LOCK = threading.Lock()
 
 
 def load_pdf(filepath: str) -> dict:
@@ -40,20 +44,21 @@ def load_pdf(filepath: str) -> dict:
     except ImportError:
         raise ImportError("PyMuPDF (fitz) is required to load PDFs: pip install pymupdf")
 
-    doc = fitz.open(filepath)
-    pages: list[str] = []
-    for page in doc:
-        text = page.get_text()
-        if text and text.strip():
-            pages.append(text.strip())
+    with _PDF_LOCK:
+        doc = fitz.open(filepath)
+        pages: list[str] = []
+        for page in doc:
+            text = page.get_text()
+            if text and text.strip():
+                pages.append(text.strip())
 
-    full_text = "\n\n".join(pages)
+        full_text = "\n\n".join(pages)
 
-    # Try to get title from metadata
-    meta = doc.metadata or {}
-    title = meta.get("title", "") or Path(filepath).stem
+        # Try to get title from metadata
+        meta = doc.metadata or {}
+        title = meta.get("title", "") or Path(filepath).stem
 
-    doc.close()
+        doc.close()
 
     return {
         "text": full_text,

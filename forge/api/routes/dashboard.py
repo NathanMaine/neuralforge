@@ -1,4 +1,5 @@
 """Dashboard API routes -- experts list, detail, and overview stats."""
+import asyncio
 import logging
 
 from fastapi import APIRouter, HTTPException
@@ -65,7 +66,9 @@ async def list_experts():
     for expert in experts:
         chunk_count = 0
         try:
-            chunk_count = qdrant_client.count_chunks_for_expert(expert.name)
+            chunk_count = await asyncio.to_thread(
+                qdrant_client.count_chunks_for_expert, expert.name
+            )
         except Exception:
             pass
 
