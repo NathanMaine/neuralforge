@@ -33,7 +33,7 @@ services:
       - nim-cache:/opt/nim/.cache
       - ./triton/models:/app/triton/models:ro
     environment:
-      NIM_URL: http://nim-llm:8000
+      NIM_URL: ${NIM_URL:-http://nim-llm:8000}
       # The name the NIM serves; the image itself is NIM_IMAGE, below.
       NIM_MODEL: ${NIM_MODEL:-meta/llama-3.1-8b-instruct}
       TRITON_URL: http://triton-embed:8000
