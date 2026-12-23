@@ -469,3 +469,62 @@ class TestUpsertPoints:
         mock_put.side_effect = RuntimeError("unexpected")
         pts = [self._make_point(i) for i in range(5)]
         assert upsert_points(pts) == 0
+
+
+# ------------------------------------------------------------------
+# upsert_points against a fresh Qdrant volume (no collection yet)
+# ------------------------------------------------------------------
+
+class _FreshQdrant:
+    """Stands in for ``httpx.put`` on a server that starts with no collections."""
+
+    def __init__(self, create_status: int = 200, exists_after_create: bool = True):
+        self.create_status = create_status
+        self.exists_after_create = exists_after_create
+        self.collection_config = None
+        self.stored: list[dict] = []
+        self._exists = False
+
+    def put(self, url, json=None, **kwargs):
+        if url.endswith("/points"):
+            if not self._exists:
+                return self._response(url, 404)
+            self.stored.extend(json["points"])
+            return self._response(url, 200)
+        self.collection_config = json
+        if self.exists_after_create:
+            self._exists = True
+        return self._response(url, self.create_status)
+
+    @staticmethod
+    def _response(url, status):
+        return httpx.Response(status, json={}, request=httpx.Request("PUT", url))
+
+
+def _points(n: int, dim: int = 4) -> list[dict]:
+    return [{"id": str(i), "vector": [0.1] * dim, "payload": {}} for i in range(n)]
+
+
+class TestUpsertCreatesMissingCollection:
+    def test_first_upsert_creates_collection_and_stores_points(self):
+        server = _FreshQdrant()
+        with patch("forge.core.qdrant_client.httpx.put", server.put):
+            assert upsert_points(_points(3, dim=7)) == 3
+        assert len(server.stored) == 3
+        assert server.collection_config == {"vectors": {"size": 7, "distance": "Cosine"}}
+
+    def test_collection_created_by_a_concurrent_writer_is_not_an_error(self):
+        server = _FreshQdrant(create_status=409)
+        with patch("forge.core.qdrant_client.httpx.put", server.put):
+            assert upsert_points(_points(2)) == 2
+
+    def test_failed_collection_creation_reports_nothing_stored(self):
+        server = _FreshQdrant(create_status=500, exists_after_create=False)
+        with patch("forge.core.qdrant_client.httpx.put", server.put):
+            assert upsert_points(_points(2)) == 0
+
+    def test_upsert_waits_until_points_are_applied(self):
+        with patch("forge.core.qdrant_client._put") as mock_put:
+            mock_put.return_value = _mock_response({"status": "ok"})
+            upsert_points(_points(1))
+        assert mock_put.call_args.kwargs["params"] == {"wait": "true"}

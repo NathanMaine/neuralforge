@@ -263,11 +263,30 @@ def search_vectors(
         return []
 
 
+def _create_collection(vector_size: int) -> bool:
+    """Create the configured collection. ``True`` if it exists afterwards."""
+    try:
+        resp = _put(
+            f"/collections/{QDRANT_COLLECTION}",
+            json={"vectors": {"size": vector_size, "distance": "Cosine"}},
+        )
+        if resp.status_code != 409:  # 409: another writer created it first
+            resp.raise_for_status()
+    except Exception:
+        logger.exception("Could not create Qdrant collection %r", QDRANT_COLLECTION)
+        return False
+    logger.info(
+        "Qdrant collection %r ready (vector size %d)", QDRANT_COLLECTION, vector_size
+    )
+    return True
+
+
 def upsert_points(points: list[dict]) -> int:
     """Upsert points into the collection in batches.
 
     Each point dict must have ``id``, ``vector``, and ``payload`` keys.
-    Points are sent in batches of :data:`_BATCH_SIZE` (100).
+    Points are sent in batches of :data:`_BATCH_SIZE` (100).  A missing
+    collection is created on first use, sized from the vectors themselves.
 
     Returns the total number of successfully upserted points.
     """
@@ -278,11 +297,11 @@ def upsert_points(points: list[dict]) -> int:
     for i in range(0, len(points), _BATCH_SIZE):
         batch = points[i : i + _BATCH_SIZE]
         payload = {"points": batch}
+        path = f"/collections/{QDRANT_COLLECTION}/points"
         try:
-            resp = _put(
-                f"/collections/{QDRANT_COLLECTION}/points",
-                json=payload,
-            )
+            resp = _put(path, json=payload, params={"wait": "true"})
+            if resp.status_code == 404 and _create_collection(len(batch[0]["vector"])):
+                resp = _put(path, json=payload, params={"wait": "true"})
             resp.raise_for_status()
             upserted += len(batch)
         except httpx.TimeoutException:
