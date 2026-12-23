@@ -108,7 +108,7 @@ curl -f http://localhost:8001/v2/health/ready
 curl http://localhost:6333/healthz
 
 # Check the whole path at once: store, search, chat, guardrail and graph.
-# It leaves a short test document and three graph nodes behind.
+# It leaves two short test documents and three graph nodes behind.
 docker compose exec neuralforge python scripts/smoke_test.py
 
 # On a GPU host, compare the cuGraph answers with networkx

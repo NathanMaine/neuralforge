@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Check a running NeuralForge end to end: store, search, chat, guardrail, graph.
 
-Leaves its test data behind (a short document and three graph nodes, all named
-"smoke-<tag>"), so point it at a deployment you use for testing.
+Leaves its test data behind (two short documents and three graph nodes, all
+named "smoke-<tag>..."), so point it at a deployment you use for testing.
 
     python scripts/smoke_test.py                      # http://127.0.0.1:8090
     python scripts/smoke_test.py --base-url URL
@@ -52,14 +52,17 @@ def run(client: httpx.Client) -> int:
     def model():
         return _body(client.get("/v1/models"))["data"][0]["id"]
 
-    def upload():
+    def store(creator, text):
         body = _body(client.post(
             "/api/ingest/documents",
-            files={"file": (f"{name}.txt", fact)},
-            data={"creator": name},
+            files={"file": (f"{creator}.txt", text)},
+            data={"creator": creator},
         ))
         assert body["chunks"] >= 1 and body["ingested"] == body["chunks"], body
-        return f"{body['ingested']} chunk stored"
+        return body["ingested"]
+
+    def upload():
+        return f"{store(name, fact)} chunk stored"
 
     def service_health():
         health.update(_body(client.get("/health")))
@@ -72,6 +75,19 @@ def run(client: httpx.Client) -> int:
         experts = [result.get("expert") for result in results]
         assert name in experts, f"uploaded document not returned; got {experts}"
         return f"found the upload, position {experts.index(name) + 1}"
+
+    def meaning():
+        # "score" is the embedding similarity alone. A model that loads but
+        # computes nonsense scores a related and an unrelated document alike.
+        other = f"{name}-bread"
+        store(other, "Sourdough bread rises because wild yeast gives off carbon dioxide.")
+        query = "At what temperature is the coolant in the cooling loop kept?"
+        scores = []
+        for creator in (name, other):
+            body = _body(client.get("/api/search", params={"q": query, "expert": creator}))
+            scores.append(body["results"][0]["score"])
+        assert scores[0] - scores[1] > 0.15, f"related {scores[0]:.2f}, unrelated {scores[1]:.2f}"
+        return f"related {scores[0]:.2f}, unrelated {scores[1]:.2f}"
 
     def answer():
         body = _body(chat(question))
@@ -134,6 +150,7 @@ def run(client: httpx.Client) -> int:
     check("upload", upload)
     check("health", service_health)
     check("search", search)
+    check("meaning", meaning)
     check("chat", answer)
     if not health:
         print("SKIP  guardrail: health could not be read")
