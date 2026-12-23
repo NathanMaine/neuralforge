@@ -122,3 +122,14 @@ def test_the_triton_model_set_can_be_changed():
     # will not load.
     volumes = _compose()["services"]["triton-embed"]["volumes"]
     assert "${TRITON_MODEL_REPO:-./triton/models}:/models" in volumes
+
+
+def test_every_documented_app_setting_reaches_the_container():
+    # Compose ignores a .env value unless the service asks for it.
+    defaults = dict(re.findall(r'environ\.get\(\s*"([A-Z0-9_]+)",\s*"([^"]*)"\)',
+                               (_ROOT / "forge" / "config.py").read_text()))
+    documented = re.findall(r"^#?\s*([A-Z][A-Z0-9_]+)=",
+                            (_ROOT / ".env.example").read_text(), re.M)
+    environment = _compose()["services"]["neuralforge"]["environment"]
+    wanted = {name: f"${{{name}:-{defaults[name]}}}" for name in documented if name in defaults}
+    assert {name: environment.get(name) for name in wanted} == wanted
