@@ -3,6 +3,7 @@
 Uses :func:`forge.core.embeddings.get_embeddings_batch` for efficient
 batched embedding instead of one-at-a-time calls.
 """
+import json
 import logging
 import uuid
 
@@ -53,7 +54,10 @@ async def ingest_chunks(
         if vec is None:
             logger.warning("Skipping chunk %d -- embedding is None", i)
             continue
-        point_id = str(uuid.uuid4())
+        # Derived from content so a retry or re-upload overwrites, not duplicates.
+        point_id = str(
+            uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([creator, source, i, text]))
+        )
         points.append({
             "id": point_id,
             "vector": vec,

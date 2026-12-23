@@ -52,6 +52,20 @@ class AutoCaptureRequest(BaseModel):
     source: str = "auto-capture"
 
 
+# --- Helpers ---
+
+def _require_stored(chunks: int, ingested: int) -> None:
+    """Raise 502 when there was content to store and none of it was stored."""
+    if chunks and not ingested:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                f"Nothing was stored: 0 of {chunks} chunks. Check that Triton and "
+                "Qdrant are reachable; retrying is safe."
+            ),
+        )
+
+
 # --- Document upload ---
 
 @router.post("/documents")
@@ -101,6 +115,7 @@ async def upload_document(
             source=file.filename or "upload",
             source_type="document",
         )
+        _require_stored(len(chunks), ingested)
 
         from forge.api.routes.events import publish_event
         publish_event("ingest_complete", {
@@ -116,6 +131,7 @@ async def upload_document(
             "creator": creator,
             "chunks": len(chunks),
             "ingested": ingested,
+            "failed": len(chunks) - ingested,
             "pii_scrubbed": pii_counts,
             "metadata": doc.get("metadata", {}),
         }
@@ -135,6 +151,16 @@ async def trigger_blog_scrape(req: BlogScrapeRequest):
         "strategy": req.strategy,
     }
     result = await scrape_blog(source, max_articles=req.max_articles)
+    failed = result.get("failed", 0)
+    if failed and not result.get("ingested", 0):
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                f"Nothing was stored: {failed} of {result.get('extracted', failed)} "
+                "extracted articles failed. Check that Triton and Qdrant are "
+                "reachable; retrying is safe."
+            ),
+        )
 
     from forge.api.routes.events import publish_event
     publish_event("ingest_complete", {
@@ -191,6 +217,9 @@ async def upload_conversation(
         source=file.filename or "upload",
         fmt=fmt,
     )
+    chunk_count = result.get("chunks", 0)
+    _require_stored(chunk_count, result.get("ingested", 0))
+    result["failed"] = chunk_count - result.get("ingested", 0)
 
     from forge.api.routes.events import publish_event
     publish_event("ingest_complete", {
@@ -240,6 +269,7 @@ async def auto_capture(req: AutoCaptureRequest):
             source=req.source,
             source_type="auto-capture",
         )
+    _require_stored(len(chunks), ingested)
 
     _auto_capture_stats["messages_captured"] += len(req.messages)
     _auto_capture_stats["last_capture"] = datetime.now().isoformat()
@@ -251,6 +281,7 @@ async def auto_capture(req: AutoCaptureRequest):
         "captured": len(req.messages),
         "chunks": len(chunks),
         "ingested": ingested,
+        "failed": len(chunks) - ingested,
         "pii_scrubbed": pii_counts,
     }
 

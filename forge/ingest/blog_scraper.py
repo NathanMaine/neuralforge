@@ -383,7 +383,7 @@ def extract_article(url: str) -> Optional[dict]:
 # Full pipeline
 # ---------------------------------------------------------------------------
 
-# Track hashes of already-ingested articles to skip duplicates
+# Track hashes of fully stored articles to skip duplicates
 _seen_hashes: set[str] = set()
 
 
@@ -405,7 +405,8 @@ async def scrape_blog(
     -------
     dict
         Summary with ``source``, ``discovered``, ``extracted``,
-        ``ingested``, and ``skipped`` counts.
+        ``ingested``, ``skipped``, and ``failed`` (articles not fully
+        stored; they are retried on the next run) counts.
     """
     base_url = source["url"]
     creator = source["creator"]
@@ -419,6 +420,7 @@ async def scrape_blog(
     extracted = 0
     ingested = 0
     skipped = 0
+    failed = 0
 
     for url in article_urls[:max_articles]:
         # Polite delay
@@ -436,7 +438,6 @@ async def scrape_blog(
             skipped += 1
             logger.debug("Skipping duplicate article: %s", url)
             continue
-        _seen_hashes.add(h)
 
         extracted += 1
 
@@ -459,6 +460,12 @@ async def scrape_blog(
             source_type="blog",
         )
         ingested += count
+        # Only a fully stored article counts as seen, so failures are retried.
+        if count >= len(chunks):
+            _seen_hashes.add(h)
+        else:
+            failed += 1
+            logger.warning("Stored %d/%d chunks of %s", count, len(chunks), url)
 
     summary = {
         "source": name,
@@ -466,6 +473,7 @@ async def scrape_blog(
         "extracted": extracted,
         "ingested": ingested,
         "skipped": skipped,
+        "failed": failed,
     }
     logger.info("Scrape complete for %s: %s", name, summary)
     return summary
