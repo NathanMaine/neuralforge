@@ -211,7 +211,7 @@ Ranks experts who are linked to matching concept nodes, weighted by PageRank. Th
 
 ## Graph Algorithms
 
-With RAPIDS cuGraph installed, PageRank runs on the GPU; without it, on networkx. BFS traversal and temporal filtering run in Python over the stored edges, on the CPU. Community detection and shortest path also call cuGraph, but are not expected to work on the GPU yet. The GPU path has not been run on hardware.
+With RAPIDS cuGraph installed, PageRank and community detection run on the GPU; without it, on networkx. BFS traversal, shortest path and temporal filtering run in Python over the stored edges, on the CPU. The GPU path has not been run on hardware.
 
 | Algorithm | What It Does | Use Case |
 |:---|:---|:---|

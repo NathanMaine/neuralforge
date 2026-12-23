@@ -151,11 +151,10 @@ cuGraph runs graph algorithms directly on the GPU.
 |:---|:---|
 | **PageRank** | Expert authority scoring -- who is most influential on a topic |
 | **Louvain** | Community detection -- find natural expert clusters |
-| **Shortest Path** | Find how two nodes are connected |
 
-Graph traversal (BFS, "explore connections from any node") does not use cuGraph: it
-walks the stored edges in Python, on the CPU. The cuGraph path has not been run on
-hardware, and community detection and shortest path are not expected to work there yet.
+Graph traversal (BFS, "explore connections from any node") and shortest path do not use
+cuGraph: they walk the stored edges in Python, on the CPU. The cuGraph path has not been
+run on hardware.
 
 ### Fallback
 

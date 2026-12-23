@@ -9,6 +9,8 @@ from collections import deque
 from datetime import datetime
 from typing import Optional
 
+import networkx as nx
+
 from forge.graph.models import (
     Contradiction,
     Edge,
@@ -29,8 +31,6 @@ try:
 
     HAS_CUGRAPH = True
 except ImportError:
-    import networkx as nx
-
     HAS_CUGRAPH = False
 
 # How often (seconds) the engine checks whether the store has changed
@@ -48,6 +48,7 @@ class GraphEngine:
     def __init__(self, store: GraphStore, reload_interval: int = _DEFAULT_RELOAD_INTERVAL):
         self.store = store
         self._graph = None
+        self._edges = None  # the edges the cuGraph graph was built from
         self._pending_nodes: list[dict] = []
         self._pending_edges: list[dict] = []
         self._last_reload: float = 0
@@ -86,16 +87,20 @@ class GraphEngine:
             )
         self._graph = g
 
-    def _load_cugraph(self) -> None:  # pragma: no cover
+    def _load_cugraph(self) -> None:
         """Build a cuGraph graph from the store."""
-        edges = self.store.current_edges()
-        if edges.empty:
-            self._graph = None
-            return
-        edf = cudf.DataFrame({"src": edges["source_id"], "dst": edges["target_id"]})
-        g = cugraph.Graph(directed=True)
-        g.from_cudf_edgelist(edf, source="src", destination="dst")
-        self._graph = g
+        self._use_edges(self.store.current_edges())
+
+    def _use_edges(self, edges) -> None:
+        self._edges = edges
+        self._graph = None if edges.empty else self._cugraph_graph(edges, directed=True)
+
+    @staticmethod
+    def _cugraph_graph(edges, directed: bool):
+        frame = cudf.DataFrame({"src": edges["source_id"], "dst": edges["target_id"]})
+        graph = cugraph.Graph(directed=directed)
+        graph.from_cudf_edgelist(frame, source="src", destination="dst")
+        return graph
 
     def _maybe_reload(self) -> None:
         """Reload if the store has changed, or edges may have expired since."""
@@ -231,9 +236,17 @@ class GraphEngine:
         if self._graph is None:
             return {}
 
-        if HAS_CUGRAPH:  # pragma: no cover
-            parts, _ = cugraph.louvain(self._graph)
-            return dict(zip(parts["vertex"].to_pandas(), parts["partition"].to_pandas()))
+        if HAS_CUGRAPH:
+            # cuGraph's Louvain only accepts an undirected graph.
+            parts, _ = cugraph.louvain(self._cugraph_graph(self._edges, directed=False))
+            found = dict(zip(parts["vertex"].to_pandas(), parts["partition"].to_pandas()))
+            # An edge list has no isolated nodes; networkx gives each its own community.
+            next_id = max(found.values(), default=-1) + 1
+            for node_id in self.store.nodes_df["id"]:
+                if node_id not in found:
+                    found[node_id] = next_id
+                    next_id += 1
+            return found
 
         # networkx louvain works on undirected graphs
         undirected = self._graph.to_undirected()
@@ -257,15 +270,16 @@ class GraphEngine:
         if self._graph is None:
             return []
 
-        if HAS_CUGRAPH:  # pragma: no cover
-            try:
-                result = cugraph.shortest_path(self._graph, source_id)
-                return [source_id, target_id]  # simplified
-            except Exception:
-                return []
+        graph = self._graph
+        if HAS_CUGRAPH:
+            # A path over a graph this size needs no GPU: walk the same edges.
+            graph = nx.from_pandas_edgelist(
+                self._edges, "source_id", "target_id", create_using=nx.DiGraph
+            )
+            graph.add_nodes_from(self.store.nodes_df["id"])
 
         try:
-            return list(nx.shortest_path(self._graph, source_id, target_id))
+            return list(nx.shortest_path(graph, source_id, target_id))
         except (nx.NetworkXNoPath, nx.NodeNotFound):
             return []
 
@@ -435,17 +449,8 @@ class GraphEngine:
             | (self.store.edges_df["valid_to"] >= date)
         )
 
-        if HAS_CUGRAPH:  # pragma: no cover
-            filtered = self.store.edges_df[mask]
-            if filtered.empty:
-                self._graph = None
-            else:
-                edf = cudf.DataFrame(
-                    {"src": filtered["source_id"], "dst": filtered["target_id"]}
-                )
-                g = cugraph.Graph(directed=True)
-                g.from_cudf_edgelist(edf, source="src", destination="dst")
-                self._graph = g
+        if HAS_CUGRAPH:
+            self._use_edges(self.store.edges_df[mask])
         else:
             g = nx.DiGraph()
             for _, row in self.store.nodes_df.iterrows():

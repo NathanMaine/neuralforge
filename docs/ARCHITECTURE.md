@@ -67,7 +67,7 @@ FastAPI application with:
 
 | Module | Responsibility |
 |:---|:---|
-| `engine.py` | PageRank, Louvain and shortest path through cuGraph or networkx; BFS traversal in Python on CPU |
+| `engine.py` | PageRank and Louvain through cuGraph or networkx; BFS traversal and shortest path in Python on CPU |
 | `store.py` | Parquet-backed graph persistence with full CRUD and temporal filtering |
 | `models.py` | Graph data models (Node, Edge, NodeType, EdgeType, Contradiction) |
 | `discovery.py` | Auto-discovery of expert relationships via NIM classification |

@@ -10,9 +10,9 @@ NeuralForge maintains a directed knowledge graph where:
 - **Nodes** represent experts, concepts, techniques, tools, datasets, models, papers, and institutions
 - **Edges** represent relationships (18 types) with temporal validity, confidence scores, and provenance
 
-PageRank, community detection and shortest path call cuGraph when it is installed, and networkx otherwise. BFS traversal and the other graph lookups run in Python over the stored edges, on the CPU.
+PageRank and community detection call cuGraph when it is installed, and networkx otherwise. BFS traversal, shortest path and the other graph lookups run in Python over the stored edges, on the CPU.
 
-The cuGraph path has not been run on hardware, and community detection and shortest path are not expected to work there yet.
+The cuGraph path has not been run on hardware.
 
 ---
 
@@ -110,8 +110,8 @@ Detected 4 communities (23 nodes total):
 ### Implementation
 
 ```python
-# cuGraph path (GPU)
-partitions, modularity = cugraph.louvain(graph)
+# cuGraph path (GPU): Louvain only accepts an undirected graph
+partitions, modularity = cugraph.louvain(undirected_graph)
 
 # networkx path (CPU fallback)
 communities = nx.community.louvain_communities(graph.to_undirected(), seed=42)
