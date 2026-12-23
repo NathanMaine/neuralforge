@@ -67,3 +67,10 @@ def test_documented_overrides_reach_the_api_container():
     assert {name: env.get(name) for name in defaults} == {
         name: f"${{{name}:-{value}}}" for name, value in defaults.items()
     }
+
+
+def test_compose_project_has_its_own_name():
+    # Without "name:", compose uses the folder name, "neuralforge". Another
+    # stack on the same host can use that name too, and then "down -v" here
+    # deletes its volumes.
+    assert _compose().get("name") not in (None, "neuralforge")

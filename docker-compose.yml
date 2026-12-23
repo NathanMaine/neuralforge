@@ -6,6 +6,10 @@
 # Monitor: docker compose logs -f neuralforge
 # ─────────────────────────────────────────────────────────────
 
+# Without this, compose names the project after the folder, "neuralforge", and
+# shares containers and volumes with any other stack on the host using that name.
+name: neuralforge-platform
+
 services:
   # ── NeuralForge API ──────────────────────────────────────
   neuralforge:

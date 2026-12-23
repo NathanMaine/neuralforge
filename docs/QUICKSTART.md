@@ -166,6 +166,12 @@ docker compose up -d
 docker compose down -v
 ```
 
+The compose project is named `neuralforge-platform`. An install made before this
+name was set keeps its data in volumes starting `neuralforge_`; to go on using
+them, add `-p neuralforge` to each command above. Use `-p neuralforge` only if
+`docker compose ls` shows no other stack with that name, because `down -v` would
+delete that stack's data.
+
 ---
 
 ## Troubleshooting
