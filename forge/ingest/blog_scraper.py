@@ -150,7 +150,7 @@ def _discover_sitemap(base_url: str) -> list[str]:
             if not resp.ok:
                 continue
             # Extract <loc> entries
-            locs = re.findall(r"<loc>\s*(.*?)\s*</loc>", resp.text)
+            locs = [loc.strip() for loc in re.findall(r"<loc>([^<]*)</loc>", resp.text)]
             for loc in locs:
                 # Sub-sitemaps: recurse one level
                 if "sitemap" in loc.lower() and loc.endswith(".xml"):
@@ -161,9 +161,9 @@ def _discover_sitemap(base_url: str) -> list[str]:
                             timeout=SCRAPE_REQUEST_TIMEOUT,
                         )
                         if sub_resp.ok:
-                            sub_locs = re.findall(
-                                r"<loc>\s*(.*?)\s*</loc>", sub_resp.text
-                            )
+                            sub_locs = [loc.strip() for loc in re.findall(
+                                r"<loc>([^<]*)</loc>", sub_resp.text
+                            )]
                             urls.extend(sub_locs)
                     except requests.RequestException:
                         pass
@@ -200,10 +200,12 @@ def _discover_rss(base_url: str) -> list[str]:
             if not resp.ok:
                 continue
             # Extract <link> entries (RSS and Atom)
-            links = re.findall(r"<link>\s*(.*?)\s*</link>", resp.text)
+            # Patterns over fetched pages stop at "<": running past it lets
+            # unclosed tags take quadratic time and stall the server.
+            links = [link.strip() for link in re.findall(r"<link>([^<]*)</link>", resp.text)]
             urls.extend(links)
             # Also try href attribute (Atom)
-            href_links = re.findall(r'<link[^>]+href=["\']([^"\']+)["\']', resp.text)
+            href_links = re.findall(r'<link[^<>]+href=["\']([^"\'<>]+)["\']', resp.text)
             urls.extend(href_links)
         except requests.RequestException:
             continue
@@ -365,7 +367,7 @@ def extract_article(url: str) -> Optional[dict]:
             title = metadata.title
         if not title:
             # Fallback: extract from <title> tag
-            title_match = re.search(r"<title>(.*?)</title>", resp.text, re.IGNORECASE)
+            title_match = re.search(r"<title>([^<]*)</title>", resp.text, re.IGNORECASE)
             if title_match:
                 title = title_match.group(1).strip()
 

@@ -203,3 +203,27 @@ def test_an_upload_over_the_limit_is_refused(client, monkeypatch, name, content)
     assert response.status_code == 413
     assert "MAX_UPLOAD_MB" in response.json()["detail"]
     stored.assert_not_called()
+
+
+@pytest.mark.parametrize("field", ["creator", "title"])
+def test_an_upload_with_an_oversized_name_field_is_refused(client, field):
+    with patch("forge.api.routes.ingest.ingest_chunks",
+               new_callable=AsyncMock, return_value=1) as stored:
+        response = client.post("/api/ingest/documents",
+                               files={"file": ("a.txt", b"Some text to store.")},
+                               data={field: "x" * 301})
+
+    assert response.status_code == 422
+    stored.assert_not_called()
+
+
+def test_a_docx_with_an_unbounded_compression_method_gets_a_400(client):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_BZIP2) as archive:
+        archive.writestr("word/document.xml", "<w:p><w:r><w:t>hi</w:t></w:r></w:p>")
+
+    response = client.post("/api/ingest/documents",
+                           files={"file": ("b.docx", buffer.getvalue())})
+
+    assert response.status_code == 400
+    assert "compression" in response.json()["detail"]

@@ -71,7 +71,7 @@ def _extract_json(text: str) -> dict | None:
         pass
 
     # Try markdown-fenced JSON
-    match = re.search(r"```(?:json)?\s*\n?(.*?)\n?\s*```", stripped, re.DOTALL)
+    match = re.search(r"```(?:json)?(.*?)```", stripped, re.DOTALL)
     if match:
         try:
             return json.loads(match.group(1).strip())

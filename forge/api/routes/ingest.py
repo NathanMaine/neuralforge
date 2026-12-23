@@ -15,10 +15,10 @@ from forge.ingest.blog_scraper import add_source, load_sources, scrape_blog
 from forge.ingest.chunker import chunk_text
 from forge.ingest.conversation_miner import mine_conversation
 from forge.ingest.document_loader import (
-    LOADERS, DocumentTooLarge, load_document, too_large,
+    LOADERS, DocumentTooLarge, UnsupportedDocument, load_document, too_large,
 )
 from forge.ingest.pii_scrubber import scrub_pii
-from forge.ingest.upserter import ingest_chunks
+from forge.ingest.upserter import MAX_NAME_CHARS, ingest_chunks
 from forge.ingest.url_guard import BlockedURL, check_url
 
 router = APIRouter(prefix="/api/ingest", tags=["ingest"])
@@ -104,8 +104,8 @@ def _require_blog_stored(result: dict, url: str) -> None:
 @router.post("/documents")
 async def upload_document(
     file: UploadFile = File(...),
-    creator: str = Form("upload"),
-    title: str = Form(""),
+    creator: str = Form("upload", max_length=MAX_NAME_CHARS),
+    title: str = Form("", max_length=MAX_NAME_CHARS),
 ):
     """Upload and ingest a document (PDF, DOCX, TXT, HTML, CSV, MD)."""
     # Validate extension
@@ -133,6 +133,8 @@ async def upload_document(
             doc = await asyncio.to_thread(load_document, tmp_path)
         except DocumentTooLarge as exc:
             raise HTTPException(status_code=413, detail=str(exc))
+        except UnsupportedDocument as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         doc_text = doc.get("text", "")
         # A loader with no embedded title falls back to the temp file's name.
         embedded = doc.get("title", "")

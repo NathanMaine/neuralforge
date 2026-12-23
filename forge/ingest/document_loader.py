@@ -10,6 +10,7 @@ import io
 import logging
 import os
 import threading
+import zipfile
 from pathlib import Path
 from typing import Optional
 
@@ -25,6 +26,10 @@ class DocumentTooLarge(ValueError):
     """The file, or what it unpacks to, is over ``MAX_UPLOAD_MB``."""
 
 
+class UnsupportedDocument(ValueError):
+    """The file is packed in a way that cannot be unpacked safely."""
+
+
 def too_large() -> DocumentTooLarge:
     return DocumentTooLarge(
         f"File is larger than {config.MAX_UPLOAD_MB} MB. Set MAX_UPLOAD_MB to allow it."
@@ -32,10 +37,19 @@ def too_large() -> DocumentTooLarge:
 
 
 def _read_part(archive, name: str) -> str:
-    # Checked before unpacking: a small zip can expand to gigabytes.
-    if archive.getinfo(name).file_size > config.MAX_UPLOAD_MB * 1024 * 1024:
+    # A small zip can expand to gigabytes and can lie about its size, so read
+    # no further than the limit. zipfile can only bound deflate while unpacking.
+    part = archive.getinfo(name)
+    if part.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise UnsupportedDocument(
+            "DOCX uses a compression method that Word does not; save it again and re-upload."
+        )
+    limit = config.MAX_UPLOAD_MB * 1024 * 1024
+    with archive.open(part) as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
         raise too_large()
-    return archive.read(name).decode("utf-8")
+    return data.decode("utf-8")
 
 
 def load_pdf(filepath: str) -> dict:
@@ -115,7 +129,6 @@ def load_docx(filepath: str) -> dict:
         If the file does not exist.
     """
     import re
-    import zipfile
 
     _check_exists(filepath)
 
@@ -127,20 +140,20 @@ def load_docx(filepath: str) -> dict:
         if "word/document.xml" in zf.namelist():
             xml = _read_part(zf, "word/document.xml")
             for block in xml.split("</w:p>"):
-                block = re.sub(r"<w:(?:tab|br|cr)\b[^>]*/>", "<w:t> </w:t>", block)
+                # No pattern here may run past a "<": unclosed tags would
+                # otherwise take quadratic time and stall the server.
+                block = re.sub(r"<w:(?:tab|br|cr)\b[^<>]*/>", "<w:t> </w:t>", block)
                 # Only <w:t> itself: <w:tbl> and <w:tab/> also start with "<w:t".
                 # Runs join with nothing between them, as Word splits words.
                 text = "".join(re.findall(
-                    r"<w:t(?:\s[^>]*)?(?<!/)>(.*?)</w:t>", block, re.DOTALL))
+                    r"<w:t(?:\s[^<>]*)?(?<!/)>([^<]*)</w:t>", block))
                 if text.strip():
                     paragraphs.append(html.unescape(text).strip())
 
         # Try to get title from core.xml
         if "docProps/core.xml" in zf.namelist():
             core_xml = _read_part(zf, "docProps/core.xml")
-            title_match = re.search(
-                r"<dc:title>(.*?)</dc:title>", core_xml, re.DOTALL
-            )
+            title_match = re.search(r"<dc:title>([^<]*)</dc:title>", core_xml)
             if title_match and title_match.group(1).strip():
                 title = html.unescape(title_match.group(1)).strip()
 
@@ -243,7 +256,7 @@ def load_html(filepath: str) -> dict:
 
     # Try to extract title
     title = Path(filepath).stem
-    title_match = re.search(r"<title>(.*?)</title>", html_content, re.IGNORECASE)
+    title_match = re.search(r"<title>([^<]*)</title>", html_content, re.IGNORECASE)
     if title_match and title_match.group(1).strip():
         title = title_match.group(1).strip()
 
@@ -296,11 +309,16 @@ def load_csv(filepath: str) -> dict:
     lines.append("Columns: " + ", ".join(headers))
     lines.append("")
 
+    # The headers repeat on every row, so a small file can expand enormously.
+    limit, size = config.MAX_UPLOAD_MB * 1024 * 1024, 0
     for i, row in enumerate(rows[1:], start=1):
         parts = []
         for header, value in zip(headers, row):
             parts.append(f"{header}: {value}")
         lines.append(f"Row {i}: " + " | ".join(parts))
+        size += len(lines[-1])
+        if size > limit:
+            raise too_large()
 
     full_text = "\n".join(lines)
 
@@ -360,7 +378,10 @@ def load_document(filepath: str) -> dict:
         raise ValueError(
             f"Unsupported file type '{ext}'. Supported: {supported}"
         )
-    return loader(filepath)
+    document = loader(filepath)
+    if len(document.get("text", "")) > config.MAX_UPLOAD_MB * 1024 * 1024:
+        raise too_large()
+    return document
 
 
 # ---------------------------------------------------------------------------
