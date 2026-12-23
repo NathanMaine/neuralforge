@@ -81,11 +81,18 @@ def load_pdf(filepath: str) -> dict:
     with _PDF_LOCK:
         doc = pymupdf.open(filepath)
         pages: list[str] = []
+        limit, size = config.MAX_UPLOAD_MB * 1024 * 1024, 0
         # Pages iterate through __getitem__, which mypy does not recognize.
         for page in doc:  # type: ignore[attr-defined]
             text = page.get_text()
             if text and text.strip():
                 pages.append(text.strip())
+                # Pages can share one content stream, so stop as soon as the
+                # text is too long instead of reading them all.
+                size += len(pages[-1])
+                if size > limit:
+                    doc.close()
+                    raise too_large()
 
         full_text = "\n\n".join(pages)
 
@@ -295,30 +302,26 @@ def load_csv(filepath: str) -> dict:
 
     with open(filepath, "r", encoding="utf-8", errors="replace", newline="") as f:
         reader = csv.reader(f)
-        rows = list(reader)
+        headers = next(reader, None)
+        if headers is None:
+            return {
+                "text": "",
+                "title": Path(filepath).stem,
+                "metadata": {"format": "csv", "filepath": filepath, "rows": 0, "columns": 0},
+            }
 
-    if not rows:
-        return {
-            "text": "",
-            "title": Path(filepath).stem,
-            "metadata": {"format": "csv", "filepath": filepath, "rows": 0, "columns": 0},
-        }
-
-    headers = rows[0]
-    lines: list[str] = []
-    lines.append("Columns: " + ", ".join(headers))
-    lines.append("")
-
-    # The headers repeat on every row, so a small file can expand enormously.
-    limit, size = config.MAX_UPLOAD_MB * 1024 * 1024, 0
-    for i, row in enumerate(rows[1:], start=1):
-        parts = []
-        for header, value in zip(headers, row):
-            parts.append(f"{header}: {value}")
-        lines.append(f"Row {i}: " + " | ".join(parts))
-        size += len(lines[-1])
-        if size > limit:
-            raise too_large()
+        lines: list[str] = ["Columns: " + ", ".join(headers), ""]
+        # The headers repeat on every row, so a small file can expand enormously.
+        # Rows are read one at a time: a list of them can dwarf the file.
+        limit, size, count = config.MAX_UPLOAD_MB * 1024 * 1024, 0, 0
+        for count, row in enumerate(reader, start=1):
+            parts = []
+            for header, value in zip(headers, row):
+                parts.append(f"{header}: {value}")
+            lines.append(f"Row {count}: " + " | ".join(parts))
+            size += len(lines[-1])
+            if size > limit:
+                raise too_large()
 
     full_text = "\n".join(lines)
 
@@ -328,7 +331,7 @@ def load_csv(filepath: str) -> dict:
         "metadata": {
             "format": "csv",
             "filepath": filepath,
-            "rows": len(rows) - 1,
+            "rows": count,
             "columns": len(headers),
         },
     }

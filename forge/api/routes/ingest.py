@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from forge import config
 from forge.ingest.blog_scraper import add_source, load_sources, scrape_blog
@@ -18,7 +18,7 @@ from forge.ingest.document_loader import (
     LOADERS, DocumentTooLarge, UnsupportedDocument, load_document, too_large,
 )
 from forge.ingest.pii_scrubber import scrub_pii
-from forge.ingest.upserter import MAX_NAME_CHARS, ingest_chunks
+from forge.ingest.upserter import MAX_NAME_CHARS, MAX_SOURCE_CHARS, ingest_chunks
 from forge.ingest.url_guard import BlockedURL, check_url
 
 router = APIRouter(prefix="/api/ingest", tags=["ingest"])
@@ -53,12 +53,21 @@ class AddSourceRequest(BaseModel):
 
 class AutoCaptureRequest(BaseModel):
     messages: list[dict]
-    creator: str = "auto-capture"
-    title: str = ""
-    source: str = "auto-capture"
+    creator: str = Field("auto-capture", max_length=MAX_NAME_CHARS)
+    title: str = Field("", max_length=MAX_NAME_CHARS)
+    source: str = Field("auto-capture", max_length=MAX_SOURCE_CHARS)
 
 
 # --- Helpers ---
+
+async def _read_upload(file: UploadFile) -> bytes:
+    """Read an uploaded file, refusing one over ``MAX_UPLOAD_MB``."""
+    limit = config.MAX_UPLOAD_MB * 1024 * 1024
+    content = await file.read(limit + 1)
+    if len(content) > limit:
+        raise HTTPException(status_code=413, detail=str(too_large()))
+    return content
+
 
 def _require_stored(chunks: int, ingested: int) -> None:
     """Raise 502 when there was content to store and none of it was stored."""
@@ -117,10 +126,7 @@ async def upload_document(
             detail=f"Unsupported file type '{ext}'. Supported: {supported}",
         )
 
-    limit = config.MAX_UPLOAD_MB * 1024 * 1024
-    content = await file.read(limit + 1)
-    if len(content) > limit:
-        raise HTTPException(status_code=413, detail=str(too_large()))
+    content = await _read_upload(file)
 
     # Save to temp file
     with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
@@ -239,12 +245,12 @@ async def create_source(req: AddSourceRequest):
 @router.post("/conversations")
 async def upload_conversation(
     file: UploadFile = File(...),
-    creator: str = Form("conversation"),
-    title: str = Form(""),
+    creator: str = Form("conversation", max_length=MAX_NAME_CHARS),
+    title: str = Form("", max_length=MAX_NAME_CHARS),
     fmt: Optional[str] = Form(None),
 ):
     """Upload and mine a conversation file (Claude, ChatGPT, Slack, JSONL, MD)."""
-    content = await file.read()
+    content = await _read_upload(file)
     text = content.decode("utf-8", errors="replace")
 
     if not text.strip():
@@ -296,6 +302,8 @@ async def auto_capture(req: AutoCaptureRequest):
             text_parts.append(f"{role}: {content}")
 
     combined_text = "\n\n".join(text_parts)
+    if len(combined_text) > config.MAX_UPLOAD_MB * 1024 * 1024:
+        raise HTTPException(status_code=413, detail=str(too_large()))
 
     # PII scrub
     scrubbed, pii_counts = scrub_pii(combined_text)

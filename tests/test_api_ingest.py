@@ -227,3 +227,45 @@ def test_a_docx_with_an_unbounded_compression_method_gets_a_400(client):
 
     assert response.status_code == 400
     assert "compression" in response.json()["detail"]
+
+
+def test_a_conversation_over_the_limit_is_refused(client, monkeypatch):
+    monkeypatch.setattr("forge.config.MAX_UPLOAD_MB", 1)
+    with patch("forge.api.routes.ingest.mine_conversation", new_callable=AsyncMock) as mined:
+        response = client.post("/api/ingest/conversations",
+                               files={"file": ("c.md", b"Human: hi\n" * 150_000)})
+
+    assert response.status_code == 413
+    assert "MAX_UPLOAD_MB" in response.json()["detail"]
+    mined.assert_not_called()
+
+
+@pytest.mark.parametrize("field", ["creator", "title"])
+def test_a_conversation_with_an_oversized_name_field_is_refused(client, field):
+    with patch("forge.api.routes.ingest.mine_conversation", new_callable=AsyncMock) as mined:
+        response = client.post("/api/ingest/conversations",
+                               files={"file": ("c.md", b"Human: hi")},
+                               data={field: "x" * 301})
+
+    assert response.status_code == 422
+    mined.assert_not_called()
+
+
+def test_an_auto_capture_over_the_limit_is_refused(client, monkeypatch):
+    monkeypatch.setattr("forge.config.MAX_UPLOAD_MB", 1)
+    message = {"role": "user", "content": "word " * 300_000}
+    with patch("forge.api.routes.ingest.ingest_chunks", new_callable=AsyncMock) as stored:
+        response = client.post("/api/ingest/auto-capture", json={"messages": [message]})
+
+    assert response.status_code == 413
+    stored.assert_not_called()
+
+
+@pytest.mark.parametrize("field, size", [("creator", 301), ("title", 301), ("source", 2001)])
+def test_an_auto_capture_with_an_oversized_name_field_is_refused(client, field, size):
+    body = {"messages": [{"role": "user", "content": "hi"}], field: "x" * size}
+    with patch("forge.api.routes.ingest.ingest_chunks", new_callable=AsyncMock) as stored:
+        response = client.post("/api/ingest/auto-capture", json=body)
+
+    assert response.status_code == 422
+    stored.assert_not_called()

@@ -14,8 +14,9 @@ from forge.core.utils import now_iso
 
 logger = logging.getLogger(__name__)
 
-# A title is stored with every chunk, and one can come from inside a file.
+# These are stored with every chunk, and a title can come from inside a file.
 MAX_NAME_CHARS = 300
+MAX_SOURCE_CHARS = 2000  # room for a long URL
 
 
 async def ingest_chunks(
@@ -47,7 +48,8 @@ async def ingest_chunks(
     """
     if not chunks:
         return 0
-    title = title[:MAX_NAME_CHARS]
+    title, creator = title[:MAX_NAME_CHARS], creator[:MAX_NAME_CHARS]
+    source = source[:MAX_SOURCE_CHARS]
 
     # Batch embed all chunks
     vecs = await embeddings.get_embeddings_batch(chunks)

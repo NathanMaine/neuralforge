@@ -132,7 +132,7 @@ Fields:
 
 Supported extensions are taken from `LOADERS` in [forge/ingest/document_loader.py](../forge/ingest/document_loader.py).
 
-A file over `MAX_UPLOAD_MB` (default 100), or a DOCX that unpacks to more than that, returns `413` and stores nothing.
+A file over `MAX_UPLOAD_MB` (default 100), or one whose extracted text is longer than that, returns `413` and stores nothing. A DOCX packed with a compression method Word does not use returns `400`. `creator` and `title` are limited to 300 characters (`422`).
 
 Current behavior:
 
@@ -203,7 +203,7 @@ Fields:
 - `title`: optional form field.
 - `fmt`: optional format override.
 
-Returns `400` when the file is empty or no messages can be parsed from it.
+Returns `400` when the file is empty or no messages can be parsed from it, `413` when it is over `MAX_UPLOAD_MB`, and `422` when `creator` or `title` is over 300 characters.
 
 Known issue:
 
@@ -227,6 +227,8 @@ JSON body:
   "source": "auto-capture"
 }
 ```
+
+Returns `413` when the message text is over `MAX_UPLOAD_MB`, and `422` when `creator` or `title` is over 300 characters or `source` is over 2000.
 
 Known issue:
 

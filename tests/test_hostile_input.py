@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from forge.core import nim_client
-from forge.ingest import blog_scraper, document_loader
+from forge.ingest import blog_scraper, conversation_miner, document_loader
 from forge.ingest.upserter import ingest_chunks
 
 _MB = 1024 * 1024
@@ -145,3 +145,61 @@ async def test_a_very_long_title_is_not_copied_into_every_chunk():
                             title="T" * 100_000, source="s")
 
     assert [len(point["payload"]["title"]) for point in upsert.call_args[0][0]] == [300, 300]
+
+
+@pytest.mark.parametrize("text", ["\n" * 20_000 + "x", " \n" * 12_000 + "x"])
+def test_blank_lines_do_not_stall_conversation_format_detection(text):
+    assert _seconds(lambda: conversation_miner.detect_format(text)) < 1
+
+
+def test_an_indented_speaker_is_still_recognised():
+    assert conversation_miner.detect_format("\n\n   Human: hello") == "claude"
+    assert conversation_miner.detect_format("\n\t User : hello") == "chatgpt"
+
+
+@pytest.mark.asyncio
+async def test_creator_and_source_names_are_not_copied_unbounded_into_every_chunk():
+    with patch("forge.ingest.upserter.embeddings.get_embeddings_batch",
+               new_callable=AsyncMock, return_value=[[0.1]]), \
+         patch("forge.ingest.upserter.qdrant_client.upsert_points", return_value=1) as upsert, \
+         patch("forge.ingest.upserter._register_expert") as register:
+        await ingest_chunks(chunks=["a"], creator="c" * 100_000,
+                            title="t", source="s" * 100_000)
+
+    payload = upsert.call_args[0][0][0]["payload"]
+    assert (len(payload["creator"]), len(payload["source"])) == (300, 2000)
+    assert register.call_args[0][0] == payload["creator"]
+
+
+def test_a_pdf_over_the_limit_is_refused_without_reading_every_page(tmp_path, monkeypatch):
+    # Pages can share one content stream, so a tiny file holds endless text.
+    path = tmp_path / "shared.pdf"
+    path.write_bytes(b"%PDF")
+    page = MagicMock()
+    page.get_text.return_value = "x" * (600 * 1024)
+    document = MagicMock(metadata={})
+    document.__iter__.return_value = iter([page] * 100)
+    monkeypatch.setattr("forge.config.MAX_UPLOAD_MB", 1)
+
+    with patch("pymupdf.open", return_value=document):
+        with pytest.raises(document_loader.DocumentTooLarge):
+            document_loader.load_document(str(path))
+
+    assert page.get_text.call_count <= 3
+
+
+def test_a_csv_of_blank_lines_is_not_held_in_memory_as_rows(tmp_path, monkeypatch):
+    path = tmp_path / "blank.csv"
+    path.write_text("h\n" + "\n" * 900_000)
+    monkeypatch.setattr("forge.config.MAX_UPLOAD_MB", 1)
+
+    tracemalloc.start()
+    try:
+        document_loader.load_document(str(path))
+    except document_loader.DocumentTooLarge:
+        pass
+    finally:
+        _, peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+
+    assert peak < 30 * _MB
