@@ -160,7 +160,15 @@ fi
 
 # ── 9. Port Availability ─────────────────────────────────
 echo -e "${BOLD}Ports${NC}"
-PORTS=("${NEURALFORGE_PORT:-8090}" "${NIM_PORT:-8000}" "${TRITON_HTTP_PORT:-8001}" "${QDRANT_HTTP_PORT:-6333}")
+# As with docker compose: a value set in the shell wins, then one in .env.
+setting() {
+    local value="${!1:-}"
+    if [ -z "$value" ] && [ -f .env ]; then
+        value=$(grep -E "^$1=" .env | tail -1 | cut -d= -f2- | sed 's/#.*//' | tr -d "\"' \r" || true)
+    fi
+    echo "${value:-$2}"
+}
+PORTS=("$(setting NEURALFORGE_PORT 8090)" "$(setting NIM_PORT 8000)" "$(setting TRITON_HTTP_PORT 8001)" "$(setting QDRANT_HTTP_PORT 6333)")
 PORT_NAMES=("NeuralForge API" "NIM LLM" "Triton HTTP" "Qdrant")
 for i in "${!PORTS[@]}"; do
     PORT=${PORTS[$i]}

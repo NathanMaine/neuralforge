@@ -48,3 +48,17 @@ def test_preflight_checks_the_ports_that_are_configured(tmp_path):
                      TRITON_HTTP_PORT="18001", QDRANT_HTTP_PORT="16333")
     for port in ("18090", "18000", "18001", "16333"):
         assert f"Port {port} " in out
+
+
+def test_preflight_reads_ports_from_env_file_and_the_shell_wins(tmp_path):
+    # docker compose reads .env itself, so the documented `bash check_env.sh`
+    # has to as well.
+    (tmp_path / ".env").write_text(
+        "NEURALFORGE_PORT=18090\nNIM_PORT=18000  # moved\nTRITON_HTTP_PORT=\"18001\"\n"
+    )
+
+    out = _preflight(tmp_path, "24576", NEURALFORGE_PORT="28090")
+
+    for port in ("28090", "18000", "18001", "6333"):
+        assert f"Port {port} " in out
+    assert "checks)" in out
