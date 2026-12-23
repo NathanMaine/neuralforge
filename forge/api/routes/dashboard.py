@@ -1,6 +1,7 @@
 """Dashboard API routes -- experts list, detail, and overview stats."""
 import asyncio
 import logging
+from datetime import datetime
 
 from fastapi import APIRouter, HTTPException
 
@@ -73,7 +74,8 @@ async def list_experts():
             pass
 
         slug = slugify(expert.name)
-        edge_count = len(engine.store.get_edges_for_node(expert.id))
+        now = datetime.now().isoformat()
+        edge_count = len(engine.store.get_edges_for_node(expert.id, as_of=now))
 
         result.append({
             "id": expert.id,
@@ -111,7 +113,7 @@ async def get_expert_detail(slug: str):
         raise HTTPException(status_code=404, detail=f"Expert '{slug}' not found")
 
     # Get edges
-    edges = engine.store.get_edges_for_node(expert.id)
+    edges = engine.store.get_edges_for_node(expert.id, as_of=datetime.now().isoformat())
     connections = []
     for edge in edges:
         other_id = edge.target_id if edge.source_id == expert.id else edge.source_id
