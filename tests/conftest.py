@@ -21,6 +21,19 @@ def _is_address(host: str) -> bool:
         return False
 
 
+@pytest.fixture(scope="session")
+def _log_folder(tmp_path_factory):
+    return tmp_path_factory.mktemp("logs")
+
+
+@pytest.fixture(autouse=True)
+def _audit_log_outside_the_repository(monkeypatch, _log_folder):
+    """Requests made by tests must not land in a real audit log."""
+    from forge.api.middleware import audit
+
+    monkeypatch.setattr(audit, "_AUDIT_FILE", str(_log_folder / "audit.jsonl"))
+
+
 @pytest.fixture(autouse=True)
 def _no_real_dns(monkeypatch):
     """Tests mock HTTP, so the URL guard must not need a network to resolve names."""
