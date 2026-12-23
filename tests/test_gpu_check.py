@@ -3,7 +3,6 @@ from types import SimpleNamespace
 
 import networkx
 import pandas as pd
-import pytest
 
 from forge.graph import engine as engine_module
 from scripts import gpu_check
