@@ -33,11 +33,11 @@ This means an expert with high PageRank AND many edges related to a specific top
 ### API
 
 ```bash
-# Topic-specific authority ranking
-curl "http://localhost:8090/api/v1/graph/authority?topic=quantization&limit=10"
+# Topic-specific authority ranking (experts linked to matching concept nodes)
+curl "http://localhost:8090/api/graph/experts-for?topic=quantization"
 
 # Global PageRank scores
-curl "http://localhost:8090/api/v1/graph/pagerank"
+curl "http://localhost:8090/api/graph/pagerank"
 ```
 
 ### Example Output
@@ -80,7 +80,7 @@ Discovers natural expert clusters:
 ### API
 
 ```bash
-curl "http://localhost:8090/api/v1/graph/communities"
+curl "http://localhost:8090/api/graph/communities"
 ```
 
 ### Example Output
@@ -140,7 +140,7 @@ Traversals can be filtered by:
 ### API
 
 ```bash
-curl "http://localhost:8090/api/v1/graph/traverse?node_id=abc123&depth=2&edge_types=agrees_with,contradicts"
+curl "http://localhost:8090/api/graph/traverse?node_id=abc123&depth=2&edge_types=agrees_with,contradicts"
 ```
 
 ### Implementation
@@ -172,7 +172,7 @@ Finds the shortest directed path between two nodes in the graph.
 ### API
 
 ```bash
-curl "http://localhost:8090/api/v1/graph/path?source=node_a&target=node_b"
+curl "http://localhost:8090/api/graph/shortest-path?source=node_a&target=node_b"
 ```
 
 ### Implementation
@@ -201,10 +201,10 @@ Scans the graph for conflicting edges -- places where one expert contradicts ano
 
 ```bash
 # All contradictions
-curl "http://localhost:8090/api/v1/graph/contradictions"
+curl "http://localhost:8090/api/graph/contradictions"
 
 # Topic-filtered
-curl "http://localhost:8090/api/v1/graph/contradictions?topic=quantization"
+curl "http://localhost:8090/api/graph/contradictions?topic=quantization"
 ```
 
 ### Example Output

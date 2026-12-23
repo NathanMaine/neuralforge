@@ -2,7 +2,7 @@
 
 Date: 2026-12-23
 
-This document records the API surface implemented in the local codebase at the time of analysis. It is intended to be the source of truth while README, examples, and older `/api/v1/*` references are corrected or compatibility aliases are added.
+This document records the API surface implemented in the codebase. `/api/v1/*` is not supported and has no aliases; the migration map at the end is for older clients.
 
 ## Source Of Truth
 
@@ -16,6 +16,26 @@ The route inventory below is derived from FastAPI route decorators in:
 - [forge/api/routes/proxy.py](../forge/api/routes/proxy.py)
 - [forge/api/routes/search.py](../forge/api/routes/search.py)
 - [forge/mcp/transport.py](../forge/mcp/transport.py)
+
+## Access Control
+
+Applies to every HTTP route except `/health`.
+
+| Server setting | Request | Result |
+|:---|:---|:---|
+| `NEURALFORGE_API_KEY` unset | `Host` is in `NEURALFORGE_ALLOWED_HOSTS` (default `localhost,127.0.0.1,::1`) | served |
+| `NEURALFORGE_API_KEY` unset | any other `Host` | `403` |
+| key set | key in `X-API-Key`, `Authorization: Bearer`, or as the Basic password | served |
+| key set | missing or wrong key | `401` |
+| either | a non-read request whose `Origin` differs from `Host` | `403` |
+
+The app refuses to start when `NEURALFORGE_BIND` is not a loopback address and no key is set.
+
+Breaking changes for existing clients:
+
+- Docker ports are published on `127.0.0.1`. Set `NEURALFORGE_BIND=0.0.0.0` and a key to reach the API from another machine.
+- Reaching the API by another host name without a key now returns `403`.
+- Blog URLs that resolve to private, loopback or link-local addresses return `400`.
 
 ## Health And Static Routes
 
@@ -31,7 +51,7 @@ Purpose: reports app version and dependency status for Qdrant, graph, guardrails
 
 Implemented in: [forge/api/main.py](../forge/api/main.py)
 
-Known issue: top-level `status` currently returns `healthy` even when Qdrant reports red.
+`status` is `degraded` when Qdrant is unreachable. Before the first ingest the collection does not exist, and Qdrant reports `yellow`.
 
 ## Dashboard Routes
 
@@ -76,6 +96,8 @@ Returns:
 - Extracted keywords.
 - Search results.
 - Layered context fields: `layer_0`, `layer_1`, `layer_2`, `layer_3`, `total_tokens`, `layers_used`, `experts_referenced`, and `assembled`.
+
+Returns `503` when the embedding service or Qdrant cannot be reached, rather than an empty result.
 
 Important distinction:
 
@@ -135,6 +157,8 @@ JSON body:
   "max_articles": 50
 }
 ```
+
+The URL, and every redirect from it, must resolve to a public address, or the request returns `400`.
 
 Returns `502` when nothing was stored and nothing was already stored, including when no article could be found or fetched. The response counts `unfetched` (the part of `skipped` that could not be fetched) and `failed`.
 
@@ -372,25 +396,32 @@ Implemented in: [forge/api/routes/proxy.py](../forge/api/routes/proxy.py)
 
 ### `POST /v1/chat/completions`
 
-Purpose: OpenAI-compatible chat completion route with automatic RAG context injection and optional guardrails.
+Purpose: OpenAI-compatible chat completion route with automatic RAG context injection and guardrails.
 
 Implemented in: [forge/api/routes/proxy.py](../forge/api/routes/proxy.py)
 
 Important behavior:
 
 - Extracts the last user message as the query.
-- Runs input guardrails when enabled.
-- Retrieves layered context.
-- Injects context as a system message after existing system messages.
+- Runs input guardrails when enabled, which may replace that message with a PII-masked copy.
+- Retrieves layered context and injects it as a system message after existing system messages.
 - Calls NIM.
-- Runs output guardrails when enabled.
-- Adds `neuralforge_provenance` if experts were referenced.
+- Runs the output guardrail when enabled.
+- Adds `neuralforge_provenance` if experts were referenced or retrieval failed.
 
-Bypass behavior:
+Failures:
 
-- Header: `X-NeuralForge-Bypass: true`
-- Current behavior: skips RAG injection and guardrails.
-- Risk: should be constrained to local debug mode or authenticated internal use.
+| Status | When |
+|:---|:---|
+| `403` `guardrails_blocked` | A rail blocked the message or answer |
+| `502` `nim_unavailable` | The model could not be reached |
+| `503` `guardrails_unavailable` | A rail could not run |
+
+If retrieval fails, the model still answers without context. The response carries `neuralforge_provenance.retrieval_error` and, when streaming, the header `X-NeuralForge-Retrieval: unavailable`.
+
+Streaming: with guardrails on, the answer is checked first and sent as one chunk. With guardrails off, a failure before the first chunk returns `502`; a failure after it sends an `error` event and no `[DONE]`.
+
+Bypass: `X-NeuralForge-Bypass: true` skips retrieval and guardrails. Anyone who passes access control can send it.
 
 Minimal request:
 
@@ -433,9 +464,7 @@ Important tools:
 - `shortest_path`
 - `auto_capture_status`
 
-Known risk:
-
-- Mutation tools are available over `/mcp` without an authentication boundary in the current route layer.
+Access: `/mcp` is covered by the access control above. There is one shared key, so any caller that can read can also change the graph through the mutation tools.
 
 ## Stale Endpoint Migration Map
 
@@ -587,11 +616,6 @@ Current:
 GET /api/graph/contradictions
 ```
 
-## Contract Stabilization Recommendations
+## Keeping This Current
 
-1. Decide whether `/api/v1/*` will be supported.
-2. If yes, implement aliases and test them.
-3. If no, remove or update all stale references.
-4. Add route inventory tests.
-5. Add an example smoke test that exercises one endpoint from each major group.
-6. Keep this file updated whenever route behavior changes.
+`tests/test_examples.py` runs each example script against the real routes. Update this file whenever route behavior changes.

@@ -2,7 +2,7 @@
 
 From zero to a running knowledge platform.
 
-> **Note:** NeuralForge is in active development and does not yet run cleanly end-to-end from a fresh clone. Triton cannot serve embeddings yet (model artifacts and request format), and some example scripts still reference a prior `/api/v1` contract. See the repo Status section and [CURRENT_API_CONTRACT.md](CURRENT_API_CONTRACT.md).
+> **Note:** this GPU path has not yet been run on hardware. The same application code has been run end to end with a CPU-only Triton and Ollama ([Setup Without a GPU](SETUP_WITHOUT_GPU.md)).
 
 ---
 
@@ -11,6 +11,7 @@ From zero to a running knowledge platform.
 - NVIDIA GPU with 16GB+ VRAM
 - Docker with [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html)
 - [NGC API key](https://org.ngc.nvidia.com/setup)
+- Python 3 on the host, for the one-time model download
 
 ---
 
@@ -49,7 +50,22 @@ Fix any failures before proceeding.
 
 ---
 
-## Step 3: Launch the Stack
+## Step 3: Get the Images and Models
+
+Log in to NVIDIA's registry. The user name is the literal string `$oauthtoken` and the password is your NGC API key.
+
+```bash
+docker login nvcr.io -u '$oauthtoken'
+```
+
+Download the embedding model and tokenizer (about 550 MB) into the Triton repository:
+
+```bash
+pip install httpx onnx
+python scripts/download_model.py
+```
+
+Then launch:
 
 ```bash
 docker compose up -d
@@ -61,8 +77,10 @@ This starts 4 containers:
 |:---|:---|:---|
 | `neuralforge-api` | 8090 | NeuralForge REST API |
 | `neuralforge-nim` | 8000 | NIM LLM (Llama 3.1 8B via TensorRT-LLM) |
-| `neuralforge-triton` | 8001 | Triton Inference Server (embedding + reranking) |
+| `neuralforge-triton` | 8001 | Triton Inference Server (embeddings) |
 | `neuralforge-qdrant` | 6333 | Qdrant vector database |
+
+All ports listen on `127.0.0.1` only. To open the API to your network, see [Network access](../README.md#network-access).
 
 The NIM container will download the model on first start (~15GB). This takes a few minutes depending on your connection.
 
@@ -83,6 +101,9 @@ curl http://localhost:8090/health
 # Check NIM is ready
 curl http://localhost:8000/v1/health/ready
 
+# Check Triton has loaded the embedding model
+curl -f http://localhost:8001/v2/health/ready
+
 # Check Qdrant
 curl http://localhost:6333/healthz
 ```
@@ -97,9 +118,6 @@ python examples/ingest_blog.py --url "https://timdettmers.com" --expert "Tim Det
 
 # Option B: Local documents
 python examples/ingest_documents.py --folder ./my-papers --expert "My Research"
-
-# Option C: arXiv
-python examples/ingest_arxiv.py --author "Geoffrey Hinton" --max-papers 10
 ```
 
 ---
@@ -162,15 +180,18 @@ docker compose down -v
 - NIM needs 2-3 minutes on first launch (model download)
 - Check: `docker compose ps` for container status
 
-### Triton model errors
-- Triton model configs are placeholders -- you need to export and place ONNX models
-- See `triton/models/embedding/config.pbtxt` for expected format
-- See [NVIDIA Stack docs](NVIDIA_STACK.md) for export instructions
+### Triton exits or embeddings fail
+- Run `python scripts/download_model.py`, then `docker compose restart triton-embed`
+- Every directory in `triton/models/` must contain a model, or Triton exits
+- Check logs: `docker compose logs triton-embed`
+- The API logs "Run: python scripts/download_model.py" if the tokenizer is missing
+
+### Every chat question returns 403
+- The input rail reads an unclear verdict as "block". Check `NIM_MODEL` follows a one-word instruction, or set `GUARDRAILS_ENABLED=false` while testing
 
 ### Low VRAM
 - Reduce NIM shm_size in `docker-compose.yml`
 - Use a smaller NIM model (modify `NIM_MODEL` in `.env`)
-- Disable Triton reranking (embedding-only mode)
 
 ---
 

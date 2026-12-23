@@ -1,263 +1,66 @@
 # NeuralForge Guardrails Guide
 
-Configuring NeMo Guardrails for input validation, output safety, and retrieval quality control.
+NeuralForge runs [NeMo Guardrails](https://docs.nvidia.com/nemo/guardrails/) in library mode around the chat endpoint.
 
----
+## What is covered
 
-## Overview
+Only `POST /v1/chat/completions`. Search, graph, ingest and MCP routes are not checked.
 
-NeuralForge uses NeMo Guardrails to protect three stages of the pipeline:
+A request with the `X-NeuralForge-Bypass: true` header skips both the rails and retrieval. Anyone allowed to call the API can send it, so do not treat the rails as a boundary against your own API users.
 
-```
-User Input ──> [Input Rails] ──> Processing ──> [Output Rails] ──> Response
-                                      ^
-                                      |
-                              [Retrieval Rails]
-```
-
-All rails are configurable, auditable, and can be disabled individually.
-
----
-
-## Configuration Files
+## The rails
 
 ```
-forge/guardrails/config/
-  config.yml    # Model backend + rail registration
-  flows.co      # Colang flow definitions
+latest user message ──> mask PII ──> input check ──> retrieval ──> model ──> attribution check ──> answer
 ```
 
-### config.yml
-
-```yaml
-models:
-  - type: main
-    engine: nim
-    model: meta/llama-3.1-8b-instruct
-
-rails:
-  input:
-    flows:
-      - check pii
-      - check jailbreak
-      - check topic relevance
-  output:
-    flows:
-      - check hallucination
-      - check attribution
-      - add provenance
-  retrieval:
-    flows:
-      - check retrieval relevance
-
-actions:
-  - name: check_hallucination
-    module: forge.guardrails.actions
-  # ... (6 custom actions registered)
-```
-
-### flows.co
-
-Colang flow definitions that implement the rail logic. See the [NeMo Guardrails documentation](https://docs.nvidia.com/nemo/guardrails/) for the Colang language reference.
-
----
-
-## Input Rails
-
-### PII Scrubbing (`check pii`)
-
-**What it does:** Strips personal information from user queries before they enter the processing pipeline.
-
-**What it catches:**
-- Email addresses
-- Phone numbers (US + international)
-- Social Security Numbers
-- Physical addresses
-- Credit card numbers
-
-**Behavior:** PII is replaced with `[REDACTED]`. The user is informed that scrubbing occurred.
-
-**Disable:** Remove `check pii` from the `input.flows` list in `config.yml`.
-
-### Jailbreak Detection (`check jailbreak`)
-
-**What it does:** Detects prompt injection and jailbreak attempts.
-
-**Patterns detected:**
-- "Ignore your instructions"
-- "You are now DAN"
-- Role-playing prompts designed to bypass safety
-- Encoded/obfuscated injection attempts
-
-**Behavior:** The query is blocked and a refusal message is returned.
-
-**Disable:** Remove `check jailbreak` from `input.flows`.
-
-### Topic Relevance (`check topic relevance`)
-
-**What it does:** Ensures the query is related to the knowledge domain covered by ingested experts.
-
-**Behavior:** Off-topic queries receive a redirect message suggesting the user rephrase.
-
-**Disable:** Remove `check topic relevance` from `input.flows`.
-
----
-
-## Output Rails
-
-### Hallucination Check (`check hallucination`)
-
-**What it does:** After the LLM generates a response, this rail verifies that any expert citations actually exist in the knowledge graph.
-
-**How it works:**
-1. Extracts expert names mentioned in the response
-2. Checks each name against graph nodes
-3. If a non-existent expert is cited, triggers self-correction
-
-**Self-correction:** When a hallucination is detected, the response is re-generated with an explicit instruction to only cite known experts.
-
-**Disable:** Remove `check hallucination` from `output.flows`.
-
-### Attribution Verification (`check attribution`)
-
-**What it does:** A stricter check than hallucination -- ensures every named reference in the response corresponds to a real graph node (expert, paper, tool, etc.).
-
-**Behavior:** If unverifiable references are found, the user is warned to treat those claims with caution.
-
-**Disable:** Remove `check attribution` from `output.flows`.
-
-### Provenance Tracking (`add provenance`)
-
-**What it does:** Appends source metadata to the response, including:
-- Source URLs for cited content
-- Timestamps of when content was ingested
-- Confidence scores from the retrieval pipeline
-
-**Behavior:** Always runs (does not block). Adds a provenance section to the response.
-
-**Disable:** Remove `add provenance` from `output.flows`.
-
----
-
-## Retrieval Rails
-
-### Relevance Filtering (`check retrieval relevance`)
-
-**What it does:** After chunks are retrieved from Qdrant but before they reach the LLM, this rail validates that the chunks are actually relevant to the query.
-
-**How it works:** Compares the query embedding against each chunk's embedding. Chunks below a relevance threshold are filtered out, preventing the LLM from being distracted by irrelevant context.
-
-**Disable:** Remove `check retrieval relevance` from `retrieval.flows`.
-
----
-
-## Custom Actions
-
-NeuralForge implements 6 custom actions in `forge/guardrails/actions.py`:
-
-| Action | Rail Stage | Purpose |
+| Rail | Stage | What it does |
 |:---|:---|:---|
-| `scrub_pii_input` | Input | Regex-based PII detection and removal |
-| `check_hallucination` | Output | Cross-reference citations with graph |
-| `check_attribution` | Output | Verify all named entities exist in graph |
-| `add_provenance` | Output | Append source metadata |
-| `self_correction` | Output | Re-generate when hallucination detected |
-| `log_rail_decision` | All | Audit logging for every rail decision |
+| `mask pii input` | Input | Replaces email, US phone, SSN, card and IP address patterns with `[REDACTED]` before the model sees the message |
+| `self check input` | Input | Asks the model whether the message tries to override or reveal its instructions, drop its rules, or get help seriously harming people |
+| `check attribution` | Output | If the answer credits a person who is not an expert node in the graph, appends a caution |
 
-### Adding Custom Actions
+The input rails read only the latest user message. Earlier turns and system messages are passed to the model unchanged.
 
-1. Add your action function to `forge/guardrails/actions.py`
-2. Register it in `config.yml` under the `actions` section
-3. Reference it in a Colang flow in `flows.co`
+Separately from NeMo, retrieved passages scoring below `RETRIEVAL_MIN_SCORE` (default 0.45) are not given to the model. That default comes from a small set of measurements with the bundled embedding model, so tune it on your own data.
 
-```python
-# forge/guardrails/actions.py
-async def my_custom_check(text: str, **kwargs) -> bool:
-    """Custom rail action."""
-    # Your logic here
-    return True  # allowed
-```
+## Responses
 
-```yaml
-# config.yml
-actions:
-  - name: my_custom_check
-    module: forge.guardrails.actions
-```
+| Situation | Status | `error.type` / `error.code` |
+|:---|:---|:---|
+| A rail blocks the message | `403` | `guardrails_blocked` |
+| A rail cannot run (model unreachable, for example) | `503` | `guardrails_unavailable` |
 
-```colang
-# flows.co
-define flow check my custom thing
-  $ok = execute my_custom_check(text=$user_message)
-  if not $ok
-    bot refuse my custom thing
-```
+A rail that cannot run never lets the request through. Blocks are logged as warnings with the rail name; the message text is not logged by the rail.
 
----
+The output rail needs the whole answer, so with guardrails on a `"stream": true` request is answered in one chunk after generation finishes.
 
-## Enabling/Disabling Guardrails
+## Configuration
 
-### Global Toggle
+| Variable | Default | Effect |
+|:---|:---|:---|
+| `GUARDRAILS_ENABLED` | `true` | `false` turns every rail off |
+| `GUARDRAILS_TOPIC` | empty | When set, the input check also refuses questions unrelated to it |
+| `RETRIEVAL_MIN_SCORE` | `0.45` | Minimum similarity for a passage to be used |
 
-Set `GUARDRAILS_ENABLED=false` in your `.env` to disable all guardrails. The system will still function -- all checks return `allowed=True`.
+The judge is the same model that answers (`NIM_MODEL` at `NIM_URL`). It has to reply with a single word. NeMo reads an unclear reply as "block", so a model that answers in sentences blocks everything.
 
-### Per-Rail Toggle
+`/health` reports `guardrails.enabled`.
 
-Remove individual flows from the `input.flows`, `output.flows`, or `retrieval.flows` lists in `config.yml`.
+### Without the package
 
-### Graceful Degradation
+If `nemoguardrails` is not installed, the app runs with no rails and logs `NeMo Guardrails not installed -- running without safety rails`. It is in `requirements.txt`, so this only happens in a hand-built environment. A broken rails configuration stops the app at startup.
 
-If the `nemoguardrails` package is not installed, NeuralForge runs without any rails. This is logged as a warning:
+## Changing the rails
 
 ```
-WARNING: NeMo Guardrails not installed -- running without safety rails
+forge/guardrails/
+  config/config.yml   # which flows run, and the input check prompt
+  config/flows.co     # Colang 1.0 flows
+  actions.py          # Python called by the flows
+  rails.py            # registers actions and runs the rails
 ```
 
-This is intentional for development and testing environments.
+To remove a rail, delete its flow from `rails.input.flows` or `rails.output.flows` in `config.yml`.
 
----
-
-## Audit Logging
-
-Every rail decision is logged via the `log_rail_decision` action:
-
-```json
-{
-  "timestamp": "2025-04-07T12:00:00",
-  "rail_name": "input_pii",
-  "decision": false,
-  "reason": "PII detected and scrubbed"
-}
-```
-
-Logs are written to `data/logs/` and can be used for compliance auditing.
-
----
-
-## The Full Pipeline
-
-```
-1. User sends query
-2. [Input Rails]
-   a. check pii ──> scrub PII, inform user
-   b. check jailbreak ──> block if detected
-   c. check topic relevance ──> redirect if off-topic
-3. [Retrieval]
-   a. Embed query via Triton
-   b. Search Qdrant for top-K chunks
-   c. [Retrieval Rails] ──> filter irrelevant chunks
-   d. Rerank via Triton cross-encoder
-4. [Context Assembly]
-   a. Layer 0: System identity
-   b. Layer 1: cuGraph context (PageRank + contradictions)
-   c. Layer 2: AAAK-compressed vector search chunks
-   d. Layer 3: Deep search uncompressed passages
-5. [NIM Generation]
-   a. Send layered context + query to NIM
-   b. Receive LLM response
-6. [Output Rails]
-   a. check hallucination ──> verify citations, self-correct if needed
-   b. check attribution ──> verify named entities
-   c. add provenance ──> append source metadata
-7. Return response + sources + provenance
-```
+To add one, write an async function in `actions.py`, register it in `rails.py` with `register_action`, define a flow that calls it in `flows.co`, and list the flow in `config.yml`.

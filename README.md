@@ -27,7 +27,7 @@
 
 ---
 
-> **Status: active development / reference architecture (not a turnkey deploy yet).** The architecture, GPU graph algorithms, layered retrieval engine, and a 1,041-test suite are built, but NeuralForge does **not yet run cleanly end-to-end from a fresh clone.** Known gaps in the current quickstart: some examples reference a prior `/api/v1/*` contract being migrated, and Triton cannot serve embeddings yet (no model artifacts, and the shipped model configs expect token IDs while the client sends raw text). Treat this as a serious work-in-progress reference, not a finished product. See [Status and Known Limitations](#status-and-known-limitations) for specifics.
+> **Status: active development / reference architecture.** Ingestion, retrieval, chat, guardrails and expert discovery have been run end to end on a laptop with a CPU-only Triton and Ollama standing in for NIM ([setup](docs/SETUP_WITHOUT_GPU.md)). The GPU path (NIM, TensorRT, cuGraph) has **not** been run on hardware yet. See [Status and Known Limitations](#status-and-known-limitations).
 
 ## What Makes This Different
 
@@ -38,10 +38,10 @@ Most knowledge platforms choose between cloud convenience and data control. Neur
 | Data stays on your hardware | | | **Yes** |
 | GPU-accelerated graph algorithms | | | **cuGraph (Louvain, PageRank)** |
 | Expert contradiction detection | | | **Automatic** |
-| Hallucination guardrails | Partial | | **NeMo Guardrails** |
+| Guardrails on the chat endpoint | Partial | | **NeMo Guardrails** |
 | Temporal knowledge tracking | | | **Valid-from/to on every edge** |
-| Multi-source ingestion (blogs, YouTube, arXiv, docs) | Plugin | Plugin | **Built-in** |
-| Single-command deployment | | | **`docker compose up`** |
+| Ingestion of blogs, documents and chat exports | Plugin | Plugin | **Built-in** |
+| Deployment | | | **`docker compose up`** (after a one-time model download) |
 | PII scrubbing before storage | | | **Built-in** |
 
 ---
@@ -59,7 +59,7 @@ Most knowledge platforms choose between cloud convenience and data control. Neur
     │   │  FastAPI       │                                  │
     │   │  cuGraph       │     ┌──────────────────────────┐  │
     │   │  NeMo Rails    │────▶│  Triton Inference Server  │  │
-    │   │  Layered CTX   │     │  Embed + Rerank  :8001   │  │
+    │   │  Layered CTX   │     │  Embeddings      :8001   │  │
     │   │               │     └──────────────────────────┘  │
     │   │               │                                  │
     │   │               │     ┌──────────────────────────┐  │
@@ -74,18 +74,18 @@ Most knowledge platforms choose between cloud convenience and data control. Neur
     └──────────────────────────────────────────────────────┘
 ```
 
-**Four containers, one GPU, zero cloud dependencies.**
+**Four containers, one GPU, no cloud calls at run time.**
 
 | Container | Role | NVIDIA Tech | Port |
 |:---|:---|:---|:---|
 | `neuralforge-api` | Knowledge platform API | RAPIDS cuGraph, NeMo Guardrails | 8090 |
 | `neuralforge-nim` | LLM inference (TensorRT-LLM optimized) | NIM, TensorRT-LLM | 8000 |
-| `neuralforge-triton` | Embedding + reranking | Triton Inference Server | 8001 |
+| `neuralforge-triton` | Embeddings | Triton Inference Server | 8001 |
 | `neuralforge-qdrant` | Vector storage | -- | 6333 |
 
 ---
 
-## Deploy in One Command
+## Deploy
 
 ```bash
 # 1. Clone
@@ -99,11 +99,29 @@ cp .env.example .env
 # 3. Preflight check
 bash check_env.sh
 
-# 4. Launch
+# 4. Log in to NVIDIA's registry (user name is the literal string $oauthtoken)
+docker login nvcr.io -u '$oauthtoken'
+
+# 5. Download the embedding model and tokenizer (about 550 MB)
+pip install httpx onnx
+python scripts/download_model.py
+
+# 6. Launch
 docker compose up -d
 ```
 
-This is the intended deployment. Note: a fresh clone currently has setup gaps (Triton model artifacts and request format, and some examples referencing a prior API contract). See Status and Known Limitations below before expecting a clean first run.
+No GPU? See [Setup Without an NVIDIA GPU](docs/SETUP_WITHOUT_GPU.md).
+
+### Network access
+
+The API and every backing service listen on `127.0.0.1` only. To open the API to your network, set both of these in `.env`:
+
+```
+NEURALFORGE_BIND=0.0.0.0
+NEURALFORGE_API_KEY=<output of: openssl rand -hex 32>
+```
+
+Clients then send the key as `X-API-Key` or `Authorization: Bearer`. A browser prompts for it (leave the user name empty). `/health` stays open. The app refuses to start if it is told to bind publicly without a key. Traffic is plain HTTP, so put a TLS proxy in front of it on any network you do not trust.
 
 ---
 
@@ -112,29 +130,25 @@ This is the intended deployment. Note: a fresh clone currently has setup gaps (T
 ```python
 import httpx
 
-# Add Tim Dettmers' blog as a knowledge source (current contract: POST /api/ingest/blog)
+# Add Tim Dettmers' blog as a knowledge source
 resp = httpx.post("http://localhost:8090/api/ingest/blog", json={
     "url": "https://timdettmers.com",
     "name": "Tim Dettmers",
     "creator": "Tim Dettmers",
     "strategy": "auto",
     "max_articles": 50,
-})
+}, timeout=900)
 print(resp.json())
 ```
 
-Or use the CLI examples:
+Or use the example scripts:
 
 ```bash
-# YouTube channel
-python examples/ingest_youtube.py --channel "3Blue1Brown" --name "Grant Sanderson"
-
-# arXiv papers
-python examples/ingest_arxiv.py --author "Yann LeCun" --max-papers 20
-
-# Local documents
+python examples/ingest_blog.py --url "https://timdettmers.com" --expert "Tim Dettmers"
 python examples/ingest_documents.py --folder ./papers --expert "Research Team"
 ```
+
+The scripts read `NEURALFORGE_API_KEY` from the environment if your server uses one.
 
 ---
 
@@ -163,34 +177,33 @@ Every response flows through 4 context layers:
 
 ## Discover Relationships
 
-NeuralForge doesn't just store knowledge -- it discovers structure.
+NeuralForge builds a graph of your experts. Uploading content creates the expert node. Relationships come from the discovery job (every 6 hours) or from edges you add through the graph API or MCP.
+
+Discovery compares the closest stored passages of each pair of experts. If they are similar enough to be about the same thing, the model labels the pair as agreeing, disagreeing or extending, and that becomes an edge.
 
 ### Contradiction Detection
 
 ```bash
-# Where do your experts disagree?
 python examples/find_contradictions.py --topic "quantization"
 ```
 
-When Expert A says "4-bit quantization preserves 99% of performance" and Expert B says "anything below 8-bit significantly degrades reasoning" -- NeuralForge surfaces that disagreement, with citations to both sources.
+When Expert A says four-bit quantization is good enough for production and Expert B says it is not, discovery records a `contradicts` edge with the model's one-line summary of the disagreement.
 
 ### Expert Communities
 
 ```bash
-# Who clusters together?
 python examples/expert_communities.py
 ```
 
-Louvain community detection (GPU-accelerated via cuGraph) finds natural clusters: researchers who cite each other, authors covering the same topics, institutions with shared methodologies.
+Louvain community detection groups the nodes that the graph's edges connect.
 
 ### Influence Ranking
 
 ```bash
-# Who carries the most weight on a topic?
 python examples/influence_ranking.py --topic "transformer architectures"
 ```
 
-PageRank computed across the knowledge graph, weighted by topic-specific edge density. Not popularity -- structural authority.
+Ranks experts who are linked to matching concept nodes, weighted by PageRank. Those links are not created automatically yet, so this returns nothing until you add them.
 
 ---
 
@@ -210,38 +223,33 @@ NeuralForge runs graph algorithms directly on the GPU via RAPIDS cuGraph, with a
 
 ## Safety and Governance
 
-Every query passes through NeMo Guardrails -- three rail types protecting the pipeline:
+Requests to `/v1/chat/completions` pass through NeMo Guardrails:
 
-### Input Rails
-- **PII Scrubbing** -- personal information is stripped before it enters the system
-- **Jailbreak Detection** -- prompt injection attempts are caught and blocked
-- **Topic Relevance** -- off-topic queries are redirected
+- **PII masking** of the latest user message before the model sees it (email, US phone, SSN, card and IP address patterns).
+- **Input check:** the model judges whether the message tries to override its instructions or asks for serious harm. Set `GUARDRAILS_TOPIC` to also refuse off-topic questions.
+- **Attribution check:** if the answer credits a person the graph does not contain, a caution is appended.
 
-### Output Rails
-- **Hallucination Check** -- expert citations are verified against the knowledge graph
-- **Attribution Verification** -- every named expert must exist as a graph node
-- **Provenance Tracking** -- source metadata is appended to every response
+Retrieved passages below `RETRIEVAL_MIN_SCORE` are not given to the model. A rail that cannot run fails the request with `503`. The other endpoints are not covered by the rails, and the `X-NeuralForge-Bypass` header skips them. See the [Guardrails Guide](docs/GUARDRAILS_GUIDE.md).
 
-### Retrieval Rails
-- **Relevance Filtering** -- retrieved chunks are validated for query relevance before reaching the LLM
+Ingested content is scrubbed of the same PII patterns before it is stored.
 
 ---
 
 ## Benchmarks
 
-A reproducible benchmark harness lives in `benchmarks/` and measures ingestion (blog with 50 articles), search p95 (single query with graph context), and GPU PageRank over a 10K-node graph, writing results to `benchmarks/results/`. Measured numbers are in progress and will be published here rather than estimated; target hardware is the DGX Spark (GB10, 128GB) and RTX 4090 (24GB).
+No benchmark harness is included yet, and no performance numbers are published.
 
 ---
 
 ## Status and Known Limitations
 
-NeuralForge is in active development. The architecture, GPU graph algorithms, layered retrieval, NeMo Guardrails integration, and a **1,041-test suite (38 modules, all passing locally)** are in place; several operational edges are still being hardened, tracked against [docs/CURRENT_API_CONTRACT.md](docs/CURRENT_API_CONTRACT.md):
-
-- **API contract:** the current API is served under `/api/*` and `/v1/*`. Some example scripts and older snippets reference a prior `/api/v1/*` contract and are being migrated; the contract doc lists current routes and a migration map.
-- **Qdrant:** the collection is created on first ingest. Until then `/health` reports Qdrant as `red`.
-- **Triton:** embedding and reranking require model artifacts that are not shipped, and the client sends raw text while the model configs declare token-ID inputs. Until this is resolved, ingestion returns `502` on a real deployment.
-- **/health:** top-level status can report healthy while a dependency (for example Qdrant) is degraded; health semantics are being tightened.
-- **Guardrails:** NeMo Guardrails are optional at runtime; when disabled, `/health` reflects it.
+- **GPU path unproven:** the NIM, TensorRT and cuGraph configuration and the RAPIDS-based image have not been run on GPU hardware. The TensorRT settings in `triton/models/embedding/config.pbtxt` in particular are untested.
+- **No reranking:** a reranker config is kept in `triton/reranker/` but nothing calls it.
+- **Topic rankings need links:** ingestion does not create concept nodes or expert-to-concept edges.
+- **Sources:** there is no YouTube, arXiv or media transcription ingestion.
+- **Guardrails depend on the model:** the input check needs a model that answers with one word. It judges only the latest user message.
+- **Single process:** the graph store and scheduler live in memory, so run one API worker.
+- **Access control is one shared key,** with no users or roles.
 
 This is a single-author reference platform, not a turnkey product. Issues and PRs welcome.
 
@@ -258,10 +266,10 @@ neuralforge/
     layers/           # Layered context engine + AAAK compression
     workers/          # Background jobs (discovery, scraping)
     mcp/              # Model Context Protocol integration
-  triton/models/      # Triton model configs (embedding, reranker)
-  examples/           # 8 standalone quickstart scripts
-  tests/              # 1,041 passing tests across 38 modules
-  benchmarks/         # Performance measurement harness
+  triton/models/      # Triton model repository (embedding)
+  examples/           # Example scripts for the running API
+  scripts/            # Model download
+  tests/              # Test suite (pytest)
   docs/               # Architecture, guides, NVIDIA stack docs
 ```
 
@@ -272,7 +280,9 @@ neuralforge/
 | Guide | Description |
 |:---|:---|
 | [Architecture](docs/ARCHITECTURE.md) | Deep dive on system design and data flow |
-| [Quickstart](docs/QUICKSTART.md) | 5-minute deployment guide |
+| [Quickstart](docs/QUICKSTART.md) | Deployment on an NVIDIA GPU |
+| [Setup Without a GPU](docs/SETUP_WITHOUT_GPU.md) | Development and testing on a laptop |
+| [API Contract](docs/CURRENT_API_CONTRACT.md) | Routes, access control, error responses |
 | [Ingestion Guide](docs/INGESTION_GUIDE.md) | How to feed your data into NeuralForge |
 | [NVIDIA Stack](docs/NVIDIA_STACK.md) | Why each NVIDIA technology was chosen |
 | [Graph Algorithms](docs/GRAPH_ALGORITHMS.md) | cuGraph operations explained |

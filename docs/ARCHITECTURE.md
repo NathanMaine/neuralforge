@@ -7,10 +7,10 @@ Deep dive on system design, data flow, and component interactions.
 ## Design Principles
 
 1. **Data sovereignty** -- your knowledge never leaves your hardware
-2. **GPU-first** -- graph algorithms, embeddings, inference, and reranking all run on GPU
+2. **GPU-first** -- graph algorithms, embeddings and inference run on GPU
 3. **Layered context** -- budget-aware retrieval assembles multi-layer context windows
 4. **Temporal graphs** -- every edge has valid-from/to timestamps for knowledge evolution tracking
-5. **Graceful degradation** -- cuGraph falls back to networkx, guardrails disable cleanly, Triton falls back to HTTP
+5. **Graceful degradation** -- cuGraph falls back to networkx, guardrails can be turned off
 
 ---
 
@@ -20,7 +20,7 @@ Deep dive on system design, data flow, and component interactions.
 User Query
     |
     v
-[Input Rails] ──> PII Scrub, Jailbreak Check, Topic Relevance
+[Input Rails] ──> Mask PII, model input check
     |
     v
 [Layered Context Engine]
@@ -34,7 +34,7 @@ User Query
 [NIM LLM Generation] ──> TensorRT-LLM optimized inference
     |
     v
-[Output Rails] ──> Hallucination Check, Attribution, Provenance
+[Output Rails] ──> Attribution check
     |
     v
 Response + Sources
@@ -48,7 +48,7 @@ Response + Sources
 
 FastAPI application with:
 - REST endpoints for ingestion, query, graph operations, and system status
-- Middleware for request logging and error handling
+- Middleware for access control and audit logging
 - Async request handling for concurrent workloads
 
 ### Core Services (`forge/core/`)
@@ -88,7 +88,8 @@ FastAPI application with:
 | `chunker.py` | Semantic and fixed-size chunking with overlap |
 | `upserter.py` | Batch upsert to Qdrant with deduplication |
 | `pii_scrubber.py` | Regex + pattern-based PII removal before storage |
-| `conversation_miner.py` | Claude/ChatGPT/Slack export parsing into chunks + edges |
+| `conversation_miner.py` | Claude/ChatGPT/Slack export parsing into chunks |
+| `url_guard.py` | Refuses blog URLs that resolve to private addresses |
 
 ### Retrieval Layers (`forge/layers/`)
 
@@ -112,9 +113,9 @@ Layer 3 (Deep):        Remaining budget
 | Module | Responsibility |
 |:---|:---|
 | `rails.py` | NeMo Guardrails wrapper with graceful fallback |
-| `actions.py` | Custom rail actions (hallucination check, attribution, PII scrub) |
+| `actions.py` | Actions the flows call (PII mask, attribution check) |
 | `config/config.yml` | Rails configuration (NIM backend) |
-| `config/flows.co` | Colang flow definitions for input/output/retrieval rails |
+| `config/flows.co` | Colang flow definitions for input and output rails |
 
 ### Background Workers (`forge/workers/`)
 
@@ -129,7 +130,7 @@ Layer 3 (Deep):        Remaining budget
 ## Data Flow: Ingestion
 
 ```
-Source (blog/YouTube/arXiv/docs)
+Source (blog/documents/conversations)
     |
     v
 [Scraper/Loader] ──> Raw content extraction
@@ -146,7 +147,7 @@ Source (blog/YouTube/arXiv/docs)
     v
 [Sync Layer] ──> Atomic writes to both stores
     ├── Qdrant (vectors + metadata)
-    └── cuGraph Store (expert/concept nodes + edges)
+    └── Graph Store (expert node)
 ```
 
 ---
@@ -157,7 +158,7 @@ Source (blog/YouTube/arXiv/docs)
 User Query
     |
     v
-[Input Rails] ──> Scrub PII, detect jailbreak, check topic
+[Input Rails] ──> Mask PII, model input check
     |
     v
 [Embedding] ──> Query vector via Triton
@@ -166,7 +167,7 @@ User Query
 [Qdrant Search] ──> Top-K candidate chunks
     |
     v
-[Triton Reranking] ──> Cross-encoder relevance scoring
+[Relevance Filter] ──> Drop passages below RETRIEVAL_MIN_SCORE
     |
     v
 [cuGraph Context] ──> PageRank authority + contradiction detection
@@ -181,7 +182,7 @@ User Query
 [NIM Generation] ──> TensorRT-LLM optimized LLM response
     |
     v
-[Output Rails] ──> Verify citations, check attribution, add provenance
+[Output Rails] ──> Check attribution
     |
     v
 Response + Sources + Provenance
@@ -208,14 +209,14 @@ Response + Sources + Provenance
 ### NIM Model Cache
 
 - **Location:** `/opt/nim/.cache` (Docker volume `nim-cache`)
-- **Shared** between NeuralForge API and NIM containers
+- **Volume** is mounted by both the API and NIM containers
 - **Size:** 15-50GB depending on model
 
 ---
 
 ## Concurrency Model
 
-- **API:** uvicorn with 4 workers (configurable)
+- **API:** one uvicorn worker, because the graph store and scheduler live in process memory
 - **Ingestion:** Async httpx for I/O-bound scraping
 - **Embedding:** Batched requests to Triton (configurable batch size)
 - **Graph:** Periodic reload from Parquet store (default 300s)

@@ -10,8 +10,8 @@ Why each NVIDIA technology was chosen and what role it plays.
 |:---|:---|:---|
 | **NIM** | LLM inference (chat, classification, JSON generation) | Production-grade serving with TensorRT-LLM optimization. One container, one API. |
 | **TensorRT-LLM** | LLM optimization (inside NIM) | 2-4x throughput over vanilla inference. Automatic quantization, KV cache optimization. |
-| **Triton Inference Server** | Embedding + cross-encoder reranking | Dynamic batching, GPU execution, model hot-swap. Serves both models from one process. |
-| **NeMo Guardrails** | Input/output/retrieval safety rails | Programmable guardrails with Colang. PII scrub, hallucination check, attribution verification. |
+| **Triton Inference Server** | Embeddings | Dynamic batching, GPU execution, model hot-swap. |
+| **NeMo Guardrails** | Input and output safety rails | Programmable guardrails with Colang. PII mask, input check, attribution check. |
 | **RAPIDS cuGraph** | GPU-accelerated graph algorithms | PageRank, Louvain, BFS on GPU. 10-100x faster than networkx on large graphs. |
 | **CUDA** | Foundation runtime | Everything runs on CUDA 12.5. Unified memory model across all components. |
 
@@ -78,43 +78,38 @@ TensorRT-LLM is abstracted by NIM. The optimizations are automatic based on your
 
 ### What It Does
 
-Triton serves two models for NeuralForge:
-
-1. **Embedding model** (nomic-embed-text v1.5) -- converts text to 768-dim vectors
-2. **Reranker** (cross-encoder) -- scores query-document relevance
+Triton serves one model for NeuralForge: **nomic-embed-text v1.5**, which turns text into 768-dimension vectors. The API tokenizes the text and sends token IDs.
 
 ### Configuration
-
-Model configs are in `triton/models/`:
 
 ```
 triton/models/
   embedding/
-    config.pbtxt    # Model configuration
+    config.pbtxt     # Model configuration
+    tokenizer.json   # Installed by scripts/download_model.py
     1/
-      model.onnx    # ONNX model (you provide this)
-  reranker/
-    config.pbtxt
-    1/
-      model.onnx
+      model.onnx     # Installed by scripts/download_model.py
 ```
+
+Triton exits at startup if a directory under `triton/models/` has no model. A reranker config is kept in `triton/reranker/`; NeuralForge does not call a reranker yet.
 
 ### Key Features Used
 
 | Feature | How NeuralForge Uses It |
 |:---|:---|
 | Dynamic batching | Batches embedding requests (up to 64) for GPU efficiency |
-| TensorRT acceleration | FP16 inference for embedding and reranking |
+| TensorRT acceleration | FP16 inference for embeddings (configured, not yet tested on hardware) |
 | Model versioning | Hot-swap models without container restart |
 | Health/metrics | Prometheus metrics on port 8003 |
 
-### Exporting Models to ONNX
+### Installing the Model
 
-```python
-# Example: Export nomic-embed-text to ONNX
-from optimum.exporters.onnx import main_export
-main_export("nomic-ai/nomic-embed-text-v1.5", output="triton/models/embedding/1/")
+```bash
+pip install httpx onnx
+python scripts/download_model.py
 ```
+
+The script downloads a pinned revision, checks its SHA-256, and adds mean pooling and normalization to the ONNX graph.
 
 ---
 
@@ -125,50 +120,18 @@ main_export("nomic-ai/nomic-embed-text-v1.5", output="triton/models/embedding/1/
 NeMo Guardrails provides programmable safety rails at three points in the pipeline:
 
 ```
-User Query ──> [Input Rails] ──> Processing ──> [Output Rails] ──> Response
-                                      |
-                                [Retrieval Rails]
+User Query ──> [Input Rails] ──> Retrieval and generation ──> [Output Rails] ──> Response
 ```
 
 ### Rails Configured
 
-**Input Rails:**
-- `check pii` -- scrubs personal information from queries
-- `check jailbreak` -- detects prompt injection attempts
-- `check topic relevance` -- blocks off-topic queries
+| Rail | Stage | Purpose |
+|:---|:---|:---|
+| `mask pii input` | Input | Masks personal data in the latest user message |
+| `self check input` | Input | The model judges instruction overrides and, optionally, topic |
+| `check attribution` | Output | Cautions about credited experts the graph does not contain |
 
-**Output Rails:**
-- `check hallucination` -- verifies expert citations against the knowledge graph
-- `check attribution` -- ensures named experts exist as graph nodes
-- `add provenance` -- appends source metadata to responses
-
-**Retrieval Rails:**
-- `check retrieval relevance` -- filters irrelevant chunks before they reach the LLM
-
-### Configuration Files
-
-```
-forge/guardrails/config/
-  config.yml    # Models and rail definitions
-  flows.co      # Colang flow logic
-```
-
-### Custom Actions
-
-NeuralForge implements 6 custom rail actions in `forge/guardrails/actions.py`:
-
-| Action | Purpose |
-|:---|:---|
-| `check_hallucination` | Cross-reference citations with graph nodes |
-| `check_attribution` | Verify expert names exist in the knowledge graph |
-| `add_provenance` | Append source URLs and timestamps |
-| `scrub_pii_input` | Remove PII from user input |
-| `self_correction` | Re-generate response when hallucination is detected |
-| `log_rail_decision` | Audit log for all rail decisions |
-
-### Graceful Degradation
-
-If `nemoguardrails` is not installed, NeuralForge runs without safety rails. All guardrail checks return `allowed=True` and pass content through unchanged. This is logged as a warning at startup.
+Details, configuration and limits are in the [Guardrails Guide](GUARDRAILS_GUIDE.md).
 
 ---
 
@@ -225,8 +188,7 @@ FROM nvcr.io/nvidia/rapidsai/base:24.12-cuda12.5-py3.12
 |:---|:---|:---|
 | NIM (Llama 3.1 8B) | ~15GB | Varies by quantization |
 | Triton (embedding) | ~1GB | nomic-embed-text v1.5 |
-| Triton (reranker) | ~1GB | Cross-encoder |
 | cuGraph | <1GB | Scales with graph size |
-| **Total** | **~18GB** | Fits on 24GB GPUs |
+| **Total** | **~17GB** | Estimate, not measured |
 
-For GPUs with less VRAM, reduce NIM model size or run Triton models on CPU.
+For GPUs with less VRAM, reduce NIM model size or run the embedding model on CPU.
