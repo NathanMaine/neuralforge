@@ -41,6 +41,8 @@ LOG_DIR = os.environ.get("LOG_DIR", "data/logs")
 API_KEY = os.environ.get("NEURALFORGE_API_KEY", "").strip()
 # Where the API port is published; anything but loopback requires API_KEY.
 BIND = os.environ.get("NEURALFORGE_BIND", "127.0.0.1")
+# Set by a deployment that controls where the port is published, as compose does.
+BIND_DECLARED = "NEURALFORGE_BIND" in os.environ
 ALLOWED_HOSTS = {
     h.strip() for h in
     os.environ.get("NEURALFORGE_ALLOWED_HOSTS", "localhost,127.0.0.1,::1").split(",")

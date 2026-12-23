@@ -2,12 +2,15 @@
 
 With ``NEURALFORGE_API_KEY`` set, every request except ``/health`` needs the
 key.  Without it, only requests addressed to an allowed host name are served,
-which keeps a rebound DNS name from reaching a localhost install.  In both
-cases a browser may not write from another origin.
+which keeps a rebound DNS name from reaching a localhost install.  The host
+name is whatever the client says, so unless ``NEURALFORGE_BIND`` declares where
+the port is published, the client must also be on this machine.  In all cases
+a browser may not write from another origin.
 """
 import base64
 import binascii
 import hmac
+import ipaddress
 from urllib.parse import urlsplit
 
 from starlette.datastructures import Headers
@@ -33,6 +36,16 @@ def _presented_key(headers: Headers) -> str:
         except (binascii.Error, UnicodeDecodeError):
             return ""
     return ""
+
+
+def _is_remote(client) -> bool:
+    """True if the connection comes from another network address."""
+    try:
+        address = ipaddress.ip_address(client[0])
+    except (TypeError, ValueError):
+        return False  # a Unix socket or an in-process client
+    address = getattr(address, "ipv4_mapped", None) or address
+    return not address.is_loopback
 
 
 class AccessMiddleware:
@@ -65,9 +78,11 @@ class AccessMiddleware:
                     status_code=401,
                     headers={"WWW-Authenticate": 'Basic realm="NeuralForge"'},
                 )
-        elif urlsplit(f"//{host}").hostname not in config.ALLOWED_HOSTS:
+        elif urlsplit(f"//{host}").hostname not in config.ALLOWED_HOSTS or (
+            not config.BIND_DECLARED and _is_remote(scope.get("client"))
+        ):
             return JSONResponse(
-                {"detail": "Set NEURALFORGE_API_KEY to serve other host names"},
+                {"detail": "Set NEURALFORGE_API_KEY to serve other machines or host names"},
                 status_code=403,
             )
         return None

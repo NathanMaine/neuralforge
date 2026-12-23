@@ -5,6 +5,7 @@ import socket
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 import yaml
 from fastapi import FastAPI
@@ -184,3 +185,43 @@ def test_a_name_that_does_not_resolve_is_not_fetched():
         with pytest.raises(url_guard.BlockedURL):
             url_guard.safe_get("http://no-such-host.example/")
     get.assert_not_called()
+
+
+async def _get_from(address: str) -> int:
+    """Status of a request from *address* that claims to be for localhost."""
+    app = FastAPI()
+    app.add_middleware(AccessMiddleware)
+    app.add_api_route("/api/data", lambda: {"ok": True})
+    transport = httpx.ASGITransport(app=app, client=(address, 50000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
+        return (await client.get("/api/data")).status_code
+
+
+@pytest.mark.parametrize("address, status", [
+    ("127.0.0.1", 200), ("::1", 200), ("::ffff:127.0.0.1", 200),
+    ("192.168.1.50", 403), ("203.0.113.9", 403), ("172.17.0.1", 403),
+])
+@pytest.mark.asyncio
+async def test_a_forged_host_name_does_not_open_the_api(no_key, monkeypatch, address, status):
+    # "uvicorn --host 0.0.0.0" or "docker run -p 8090:8090" with no key set.
+    monkeypatch.setattr(config, "BIND_DECLARED", False)
+    assert await _get_from(address) == status
+
+
+@pytest.mark.asyncio
+async def test_a_declared_publish_address_covers_the_docker_gateway(no_key, monkeypatch):
+    # Compose publishes on 127.0.0.1, and requests then arrive from the bridge.
+    monkeypatch.setattr(config, "BIND_DECLARED", True)
+    assert await _get_from("172.18.0.1") == 200
+
+
+@pytest.mark.asyncio
+async def test_a_key_works_from_anywhere(with_key, monkeypatch):
+    monkeypatch.setattr(config, "BIND_DECLARED", False)
+    app = FastAPI()
+    app.add_middleware(AccessMiddleware)
+    app.add_api_route("/api/data", lambda: {"ok": True})
+    transport = httpx.ASGITransport(app=app, client=("192.168.1.50", 50000))
+    async with httpx.AsyncClient(transport=transport, base_url="http://forge.lan") as client:
+        response = await client.get("/api/data", headers={"X-API-Key": KEY})
+    assert response.status_code == 200

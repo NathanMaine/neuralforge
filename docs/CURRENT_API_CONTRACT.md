@@ -25,6 +25,7 @@ Applies to every HTTP route except `/health`.
 |:---|:---|:---|
 | `NEURALFORGE_API_KEY` unset | `Host` is in `NEURALFORGE_ALLOWED_HOSTS` (default `localhost,127.0.0.1,::1`) | served |
 | `NEURALFORGE_API_KEY` unset | any other `Host` | `403` |
+| `NEURALFORGE_API_KEY` unset and `NEURALFORGE_BIND` unset | client is not on this machine | `403` |
 | key set | key in `X-API-Key`, `Authorization: Bearer`, or as the Basic password | served |
 | key set | missing or wrong key | `401` |
 | either | a non-read request whose `Origin` differs from `Host` | `403` |

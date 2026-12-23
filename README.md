@@ -121,6 +121,8 @@ NEURALFORGE_BIND=0.0.0.0
 NEURALFORGE_API_KEY=<output of: openssl rand -hex 32>
 ```
 
+Without a key, a server started with `uvicorn --host 0.0.0.0` or `docker run -p 8090:8090` refuses clients from other addresses.
+
 Clients then send the key as `X-API-Key` or `Authorization: Bearer`. A browser prompts for it (leave the user name empty). `/health` stays open. The app refuses to start if it is told to bind publicly without a key. Traffic is plain HTTP, so put a TLS proxy in front of it on any network you do not trust.
 
 ---
