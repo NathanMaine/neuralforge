@@ -12,8 +12,8 @@ Why each NVIDIA technology was chosen and what role it plays.
 | **TensorRT-LLM** | LLM optimization (inside NIM) | Automatic quantization, KV cache optimization. |
 | **Triton Inference Server** | Embeddings | Dynamic batching, GPU execution, model hot-swap. |
 | **NeMo Guardrails** | Input and output safety rails | Programmable guardrails with Colang. PII mask, input check, attribution check. |
-| **RAPIDS cuGraph** | GPU-accelerated graph algorithms | PageRank, Louvain, BFS on GPU. |
-| **CUDA** | Foundation runtime | Everything runs on CUDA 12.5. Unified memory model across all components. |
+| **RAPIDS cuGraph** | GPU-accelerated graph algorithms | PageRank and Louvain on GPU. |
+| **CUDA** | Foundation runtime | The API image is built on the RAPIDS base image with CUDA 12.5. |
 
 ---
 
@@ -25,7 +25,7 @@ NIM packages a production-ready LLM behind an OpenAI-compatible API. NeuralForge
 
 - **Chat completion** -- answering user queries with context
 - **JSON classification** -- classifying expert relationships during discovery
-- **Streaming** -- real-time token streaming for interactive use
+- **Streaming** -- token by token when guardrails are off. With guardrails on (the default), the answer is checked first and sent as one chunk
 
 ### Configuration
 
@@ -71,7 +71,6 @@ TensorRT-LLM runs inside the NIM container and provides:
 - **FP16/INT8/INT4 quantization** -- automatically selected based on GPU
 - **KV cache optimization** -- paged attention for efficient memory use
 - **Continuous batching** -- handles multiple concurrent requests efficiently
-- **Speculative decoding** -- reduced latency for supported models
 
 ### You Don't Configure It
 
@@ -152,8 +151,11 @@ cuGraph runs graph algorithms directly on the GPU.
 |:---|:---|
 | **PageRank** | Expert authority scoring -- who is most influential on a topic |
 | **Louvain** | Community detection -- find natural expert clusters |
-| **BFS** | Graph traversal -- explore connections from any node |
 | **Shortest Path** | Find how two nodes are connected |
+
+Graph traversal (BFS, "explore connections from any node") does not use cuGraph: it
+walks the stored edges in Python, on the CPU. The cuGraph path has not been run on
+hardware, and shortest path does not return real paths there yet.
 
 ### Fallback
 
@@ -172,7 +174,7 @@ except ImportError:
 ### Graph Data Model
 
 - **Storage:** Apache Parquet (portable, compressed, schema-preserving)
-- **In-memory:** cudf DataFrames (GPU) or pandas DataFrames (CPU)
+- **In-memory:** pandas DataFrames. With cuGraph, the edges are also copied into a cuDF DataFrame to build the GPU graph
 - **Reload:** Configurable interval (default 300s) or force-reload on mutation
 
 ---
