@@ -2,7 +2,9 @@
 # NeuralForge — GPU-native Expert Knowledge Platform
 # Base: RAPIDS (cuGraph + CUDA 12.5) on Python 3.12
 # ─────────────────────────────────────────────────────────────
-FROM nvcr.io/nvidia/rapidsai/base:24.12-cuda12.5-py3.12
+# A newer GPU may need a newer RAPIDS: set RAPIDS_IMAGE when building.
+ARG RAPIDS_IMAGE=nvcr.io/nvidia/rapidsai/base:24.12-cuda12.5-py3.12
+FROM ${RAPIDS_IMAGE}
 
 WORKDIR /app
 

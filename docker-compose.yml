@@ -13,10 +13,13 @@ name: neuralforge-platform
 services:
   # ── NeuralForge API ──────────────────────────────────────
   neuralforge:
-    build: .
+    build:
+      context: .
+      args:
+        RAPIDS_IMAGE: ${RAPIDS_IMAGE:-nvcr.io/nvidia/rapidsai/base:24.12-cuda12.5-py3.12}
     container_name: neuralforge-api
     ports:
-      - "${NEURALFORGE_BIND:-127.0.0.1}:8090:8090"
+      - "${NEURALFORGE_BIND:-127.0.0.1}:${NEURALFORGE_PORT:-8090}:8090"
     deploy:
       resources:
         reservations:
@@ -60,7 +63,7 @@ services:
     image: ${NIM_IMAGE:-nvcr.io/nim/meta/llama-3.1-8b-instruct:latest}
     container_name: neuralforge-nim
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${NIM_PORT:-8000}:8000"
     deploy:
       resources:
         reservations:
@@ -86,9 +89,9 @@ services:
     image: nvcr.io/nvidia/tritonserver:24.12-py3
     container_name: neuralforge-triton
     ports:
-      - "127.0.0.1:8001:8000"   # HTTP
-      - "127.0.0.1:8002:8001"   # gRPC
-      - "127.0.0.1:8003:8002"   # Metrics
+      - "127.0.0.1:${TRITON_HTTP_PORT:-8001}:8000"   # HTTP
+      - "127.0.0.1:${TRITON_GRPC_PORT:-8002}:8001"   # gRPC
+      - "127.0.0.1:${TRITON_METRICS_PORT:-8003}:8002"   # Metrics
     deploy:
       resources:
         reservations:
@@ -98,7 +101,7 @@ services:
               capabilities: [gpu]
     shm_size: "1g"
     volumes:
-      - ./triton/models:/models
+      - ${TRITON_MODEL_REPO:-./triton/models}:/models
     command: >
       tritonserver
         --model-repository=/models
@@ -111,8 +114,8 @@ services:
     image: qdrant/qdrant:latest
     container_name: neuralforge-qdrant
     ports:
-      - "127.0.0.1:6333:6333"   # REST API
-      - "127.0.0.1:6334:6334"   # gRPC
+      - "127.0.0.1:${QDRANT_HTTP_PORT:-6333}:6333"   # REST API
+      - "127.0.0.1:${QDRANT_GRPC_PORT:-6334}:6334"   # gRPC
     volumes:
       - qdrant-data:/qdrant/storage
     environment:

@@ -88,3 +88,37 @@ def test_env_example_sets_an_image_and_a_model_name():
     values = dict(ln.split("=", 1) for ln in lines if ln and not ln.startswith("#"))
     assert values.get("NIM_IMAGE", "").startswith("nvcr.io/")
     assert values.get("NIM_MODEL") == "meta/llama-3.1-8b-instruct"
+
+
+def _services_ports():
+    return [port for service in _compose()["services"].values()
+            for port in service.get("ports", [])]
+
+
+def test_every_published_port_can_be_moved():
+    # A shared GPU host often has something on 8000 or 6333 already.
+    for port in _services_ports():
+        assert re.search(r":\$\{\w+:-\d+\}:\d+$", port), port
+
+
+def test_the_default_ports_are_unchanged():
+    assert [re.sub(r"\$\{\w+:-([^}]*)\}", r"\1", port) for port in _services_ports()] == [
+        f"127.0.0.1:{host}:{inside}" for host, inside in
+        ((8090, 8090), (8000, 8000), (8001, 8000), (8002, 8001), (8003, 8002),
+         (6333, 6333), (6334, 6334))
+    ]
+
+
+def test_the_rapids_base_image_can_be_changed():
+    instructions = _dockerfile_instructions()
+    arg = next((ln for ln in instructions if ln.startswith("ARG RAPIDS_IMAGE=")), None)
+    assert arg and instructions.index(arg) < instructions.index("FROM ${RAPIDS_IMAGE}")
+    build = _compose()["services"]["neuralforge"]["build"]
+    assert build["args"]["RAPIDS_IMAGE"] == f"${{RAPIDS_IMAGE:-{arg.split('=', 1)[1]}}}"
+
+
+def test_the_triton_model_set_can_be_changed():
+    # A CPU copy from download_model.py --cpu can stand in if the GPU model
+    # will not load.
+    volumes = _compose()["services"]["triton-embed"]["volumes"]
+    assert "${TRITON_MODEL_REPO:-./triton/models}:/models" in volumes
