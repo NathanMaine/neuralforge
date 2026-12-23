@@ -1,6 +1,6 @@
 # NeuralForge Current API Contract
 
-Date: 2026-04-28
+Date: 2026-12-23
 
 This document records the API surface implemented in the local codebase at the time of analysis. It is intended to be the source of truth while README, examples, and older `/api/v1/*` references are corrected or compatibility aliases are added.
 
@@ -86,6 +86,13 @@ Important distinction:
 
 All ingestion routes are mounted under `/api/ingest`.
 
+Failure semantics:
+
+- `502` when there was content to store and none of it was stored. Retrying is safe: point IDs derive from content, so a retry overwrites instead of duplicating.
+- A partial store returns `200`; the document, conversation and auto-capture routes report the shortfall in `failed` (chunks), and the blog route in `failed` (articles).
+- Once anything is stored, the creator is added to the graph as an expert node and persisted.
+- The Qdrant collection is created on first ingest, sized from the embedding, with cosine distance.
+
 ### `POST /api/ingest/documents`
 
 Purpose: uploads and ingests a document.
@@ -111,10 +118,6 @@ Current behavior:
 - Calls `ingest_chunks()`.
 - Publishes an `ingest_complete` event.
 
-Known issue:
-
-- The route calls `ingest_chunks()` directly, so graph expert nodes may not be created unless sync is added.
-
 ### `POST /api/ingest/blog`
 
 Purpose: scrapes and ingests blog content from a configured URL.
@@ -133,10 +136,7 @@ JSON body:
 }
 ```
 
-Known issue:
-
-- The underlying scraper uses blocking `requests` and `time.sleep()` inside an async path.
-- The scraper ultimately calls `ingest_chunks()` directly.
+Returns `502` when nothing was stored and nothing was already stored, including when no article could be found or fetched. The response counts `unfetched` (the part of `skipped` that could not be fetched) and `failed`.
 
 ### `GET /api/ingest/sources`
 
@@ -176,6 +176,8 @@ Fields:
 - `title`: optional form field.
 - `fmt`: optional format override.
 
+Returns `400` when the file is empty or no messages can be parsed from it.
+
 Known issue:
 
 - Entity/edge extraction returns an edge count but does not persist graph edges.
@@ -201,7 +203,6 @@ JSON body:
 
 Known issue:
 
-- Calls `ingest_chunks()` directly.
 - Stores process-local auto-capture stats only.
 
 ### `GET /api/ingest/auto-capture/status`

@@ -27,7 +27,7 @@
 
 ---
 
-> **Status: active development / reference architecture (not a turnkey deploy yet).** The architecture, GPU graph algorithms, layered retrieval engine, and a 1,006-test suite are built, but NeuralForge does **not yet run cleanly end-to-end from a fresh clone.** Known gaps in the current quickstart: some examples reference a prior `/api/v1/*` contract being migrated, Qdrant collections need manual init, and Triton requires model-artifact setup. Treat this as a serious work-in-progress reference, not a finished product. See [Status and Known Limitations](#status-and-known-limitations) for specifics.
+> **Status: active development / reference architecture (not a turnkey deploy yet).** The architecture, GPU graph algorithms, layered retrieval engine, and a 1,041-test suite are built, but NeuralForge does **not yet run cleanly end-to-end from a fresh clone.** Known gaps in the current quickstart: some examples reference a prior `/api/v1/*` contract being migrated, and Triton cannot serve embeddings yet (no model artifacts, and the shipped model configs expect token IDs while the client sends raw text). Treat this as a serious work-in-progress reference, not a finished product. See [Status and Known Limitations](#status-and-known-limitations) for specifics.
 
 ## What Makes This Different
 
@@ -103,7 +103,7 @@ bash check_env.sh
 docker compose up -d
 ```
 
-This is the intended deployment. Note: a fresh clone currently has setup gaps (Qdrant collection init, Triton model artifacts, and some examples referencing a prior API contract). See Status and Known Limitations below before expecting a clean first run.
+This is the intended deployment. Note: a fresh clone currently has setup gaps (Triton model artifacts and request format, and some examples referencing a prior API contract). See Status and Known Limitations below before expecting a clean first run.
 
 ---
 
@@ -235,11 +235,11 @@ A reproducible benchmark harness lives in `benchmarks/` and measures ingestion (
 
 ## Status and Known Limitations
 
-NeuralForge is in active development. The architecture, GPU graph algorithms, layered retrieval, NeMo Guardrails integration, and a **1,006-test suite (34 modules, all passing locally)** are in place; several operational edges are still being hardened, tracked against [docs/CURRENT_API_CONTRACT.md](docs/CURRENT_API_CONTRACT.md):
+NeuralForge is in active development. The architecture, GPU graph algorithms, layered retrieval, NeMo Guardrails integration, and a **1,041-test suite (38 modules, all passing locally)** are in place; several operational edges are still being hardened, tracked against [docs/CURRENT_API_CONTRACT.md](docs/CURRENT_API_CONTRACT.md):
 
 - **API contract:** the current API is served under `/api/*` and `/v1/*`. Some example scripts and older snippets reference a prior `/api/v1/*` contract and are being migrated; the contract doc lists current routes and a migration map.
-- **Qdrant:** a fresh volume currently expects collection initialization; automatic init is in progress.
-- **Triton:** embedding and reranking require the model artifacts described in the docs; a preflight check is being added.
+- **Qdrant:** the collection is created on first ingest. Until then `/health` reports Qdrant as `red`.
+- **Triton:** embedding and reranking require model artifacts that are not shipped, and the client sends raw text while the model configs declare token-ID inputs. Until this is resolved, ingestion returns `502` on a real deployment.
 - **/health:** top-level status can report healthy while a dependency (for example Qdrant) is degraded; health semantics are being tightened.
 - **Guardrails:** NeMo Guardrails are optional at runtime; when disabled, `/health` reflects it.
 
@@ -260,7 +260,7 @@ neuralforge/
     mcp/              # Model Context Protocol integration
   triton/models/      # Triton model configs (embedding, reranker)
   examples/           # 8 standalone quickstart scripts
-  tests/              # 1,006 passing tests across 34 modules
+  tests/              # 1,041 passing tests across 38 modules
   benchmarks/         # Performance measurement harness
   docs/               # Architecture, guides, NVIDIA stack docs
 ```

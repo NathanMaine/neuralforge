@@ -2,7 +2,7 @@
 
 From zero to a running knowledge platform.
 
-> **Note:** NeuralForge is in active development and does not yet run cleanly end-to-end from a fresh clone. Qdrant collection init, Triton model artifacts, and some example scripts that reference a prior `/api/v1` contract are being migrated. See the repo Status section and [CURRENT_API_CONTRACT.md](CURRENT_API_CONTRACT.md).
+> **Note:** NeuralForge is in active development and does not yet run cleanly end-to-end from a fresh clone. Triton cannot serve embeddings yet (model artifacts and request format), and some example scripts still reference a prior `/api/v1` contract. See the repo Status section and [CURRENT_API_CONTRACT.md](CURRENT_API_CONTRACT.md).
 
 ---
 
