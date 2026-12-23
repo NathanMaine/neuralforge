@@ -16,6 +16,7 @@ from forge.ingest.conversation_miner import mine_conversation
 from forge.ingest.document_loader import load_document, LOADERS
 from forge.ingest.pii_scrubber import scrub_pii
 from forge.ingest.upserter import ingest_chunks
+from forge.ingest.url_guard import BlockedURL, check_url
 
 router = APIRouter(prefix="/api/ingest", tags=["ingest"])
 logger = logging.getLogger(__name__)
@@ -66,6 +67,14 @@ def _require_stored(chunks: int, ingested: int) -> None:
                 "Qdrant are reachable; retrying is safe."
             ),
         )
+
+
+async def _require_public_url(url: str) -> None:
+    """400 for a URL the server must not fetch."""
+    try:
+        await asyncio.to_thread(check_url, url)
+    except BlockedURL as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 def _require_blog_stored(result: dict, url: str) -> None:
@@ -119,7 +128,7 @@ async def upload_document(
         embedded = doc.get("title", "")
         if embedded == Path(tmp_path).stem:
             embedded = ""
-        doc_title = title or embedded or Path(file.filename).stem
+        doc_title = title or embedded or Path(file.filename or "untitled").stem
 
         if not doc_text.strip():
             raise HTTPException(status_code=400, detail="Document contains no extractable text")
@@ -169,6 +178,7 @@ async def upload_document(
 @router.post("/blog")
 async def trigger_blog_scrape(req: BlogScrapeRequest):
     """Trigger a blog scrape for the given URL."""
+    await _require_public_url(req.url)
     source = {
         "url": req.url,
         "name": req.name,
@@ -201,6 +211,7 @@ async def list_sources():
 @router.post("/sources")
 async def create_source(req: AddSourceRequest):
     """Add a new blog/content source."""
+    await _require_public_url(req.url)
     entry = add_source(
         url=req.url,
         name=req.name,

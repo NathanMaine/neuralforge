@@ -11,6 +11,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from forge import config
+from forge.api.middleware.access import AccessMiddleware
 from forge.api.middleware.audit import AuditMiddleware
 from forge.api.routes import dashboard, events, graph, ingest, proxy, search
 from forge.graph.store import GraphStore
@@ -49,6 +51,11 @@ async def lifespan(app: FastAPI):
     global graph_store, graph_engine, guardrails_engine
 
     # --- Startup ---
+    if config.BIND not in ("127.0.0.1", "::1", "localhost") and not config.API_KEY:
+        raise RuntimeError(
+            f"NEURALFORGE_BIND={config.BIND} opens the API to the network. "
+            "Set NEURALFORGE_API_KEY, or leave NEURALFORGE_BIND unset."
+        )
     logger.info("NeuralForge starting up...")
 
     # 1. Init graph store + engine
@@ -95,6 +102,8 @@ app = FastAPI(
 )
 
 # --- Middleware ---
+# The last one added runs first, so refused requests are still audited.
+app.add_middleware(AccessMiddleware)
 app.add_middleware(AuditMiddleware)
 
 # --- Static files ---

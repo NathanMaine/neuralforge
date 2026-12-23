@@ -12,7 +12,7 @@ services:
     build: .
     container_name: neuralforge-api
     ports:
-      - "8090:8090"
+      - "${NEURALFORGE_BIND:-127.0.0.1}:8090:8090"
     deploy:
       resources:
         reservations:
@@ -31,6 +31,9 @@ services:
       TRITON_GRPC_URL: triton-embed:8001
       QDRANT_URL: http://qdrant:6333
       GUARDRAILS_ENABLED: "true"
+      # Publishing beyond localhost requires a key; the app refuses to start without one.
+      NEURALFORGE_BIND: ${NEURALFORGE_BIND:-127.0.0.1}
+      NEURALFORGE_API_KEY: ${NEURALFORGE_API_KEY:-}
     depends_on:
       nim-llm:
         condition: service_healthy
@@ -45,7 +48,7 @@ services:
     image: ${NIM_MODEL:-nvcr.io/nim/meta/llama-3.1-8b-instruct:latest}
     container_name: neuralforge-nim
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     deploy:
       resources:
         reservations:
@@ -71,9 +74,9 @@ services:
     image: nvcr.io/nvidia/tritonserver:24.12-py3
     container_name: neuralforge-triton
     ports:
-      - "8001:8000"   # HTTP
-      - "8002:8001"   # gRPC
-      - "8003:8002"   # Metrics
+      - "127.0.0.1:8001:8000"   # HTTP
+      - "127.0.0.1:8002:8001"   # gRPC
+      - "127.0.0.1:8003:8002"   # Metrics
     deploy:
       resources:
         reservations:
@@ -96,8 +99,8 @@ services:
     image: qdrant/qdrant:latest
     container_name: neuralforge-qdrant
     ports:
-      - "6333:6333"   # REST API
-      - "6334:6334"   # gRPC
+      - "127.0.0.1:6333:6333"   # REST API
+      - "127.0.0.1:6334:6334"   # gRPC
     volumes:
       - qdrant-data:/qdrant/storage
     environment:

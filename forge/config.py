@@ -32,6 +32,16 @@ GUARDRAILS_ENABLED = os.environ.get("GUARDRAILS_ENABLED", "true").lower() == "tr
 DATA_DIR = os.environ.get("DATA_DIR", "data")
 LOG_DIR = os.environ.get("LOG_DIR", "data/logs")
 
+# Access control
+API_KEY = os.environ.get("NEURALFORGE_API_KEY", "").strip()
+# Where the API port is published; anything but loopback requires API_KEY.
+BIND = os.environ.get("NEURALFORGE_BIND", "127.0.0.1")
+ALLOWED_HOSTS = {
+    h.strip() for h in
+    os.environ.get("NEURALFORGE_ALLOWED_HOSTS", "localhost,127.0.0.1,::1").split(",")
+    if h.strip()
+}
+
 # Server
 HOST = os.environ.get("HOST", "0.0.0.0")
 PORT = int(os.environ.get("PORT", "8090"))

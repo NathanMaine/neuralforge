@@ -19,6 +19,7 @@ from forge.config import SCRAPE_REQUEST_DELAY, SCRAPE_REQUEST_TIMEOUT
 from forge.core.utils import content_hash, now_iso
 from forge.ingest.chunker import chunk_text
 from forge.ingest.pii_scrubber import scrub_pii
+from forge.ingest.url_guard import safe_get
 from forge.ingest.upserter import ingest_chunks
 
 logger = logging.getLogger(__name__)
@@ -121,7 +122,7 @@ def _discover_sitemap(base_url: str) -> list[str]:
 
     # Check robots.txt for sitemap references
     try:
-        resp = requests.get(
+        resp = safe_get(
             urljoin(base_url, "/robots.txt"),
             headers=_HEADERS,
             timeout=SCRAPE_REQUEST_TIMEOUT,
@@ -137,7 +138,7 @@ def _discover_sitemap(base_url: str) -> list[str]:
 
     for sitemap_url in sitemap_candidates:
         try:
-            resp = requests.get(
+            resp = safe_get(
                 sitemap_url,
                 headers=_HEADERS,
                 timeout=SCRAPE_REQUEST_TIMEOUT,
@@ -150,7 +151,7 @@ def _discover_sitemap(base_url: str) -> list[str]:
                 # Sub-sitemaps: recurse one level
                 if "sitemap" in loc.lower() and loc.endswith(".xml"):
                     try:
-                        sub_resp = requests.get(
+                        sub_resp = safe_get(
                             loc,
                             headers=_HEADERS,
                             timeout=SCRAPE_REQUEST_TIMEOUT,
@@ -187,7 +188,7 @@ def _discover_rss(base_url: str) -> list[str]:
     for path in feed_paths:
         feed_url = urljoin(base_url, path)
         try:
-            resp = requests.get(
+            resp = safe_get(
                 feed_url,
                 headers=_HEADERS,
                 timeout=SCRAPE_REQUEST_TIMEOUT,
@@ -220,7 +221,7 @@ def _discover_crawl(base_url: str) -> list[str]:
     """
     urls: list[str] = []
     try:
-        resp = requests.get(
+        resp = safe_get(
             base_url,
             headers=_HEADERS,
             timeout=SCRAPE_REQUEST_TIMEOUT,
@@ -331,7 +332,7 @@ def extract_article(url: str) -> Optional[dict]:
     try:
         import trafilatura
 
-        resp = requests.get(
+        resp = safe_get(
             url,
             headers=_HEADERS,
             timeout=SCRAPE_REQUEST_TIMEOUT,
