@@ -9,10 +9,10 @@ Why each NVIDIA technology was chosen and what role it plays.
 | Technology | Role in NeuralForge | Why This One |
 |:---|:---|:---|
 | **NIM** | LLM inference (chat, classification, JSON generation) | Production-grade serving with TensorRT-LLM optimization. One container, one API. |
-| **TensorRT-LLM** | LLM optimization (inside NIM) | 2-4x throughput over vanilla inference. Automatic quantization, KV cache optimization. |
+| **TensorRT-LLM** | LLM optimization (inside NIM) | Automatic quantization, KV cache optimization. |
 | **Triton Inference Server** | Embeddings | Dynamic batching, GPU execution, model hot-swap. |
 | **NeMo Guardrails** | Input and output safety rails | Programmable guardrails with Colang. PII mask, input check, attribution check. |
-| **RAPIDS cuGraph** | GPU-accelerated graph algorithms | PageRank, Louvain, BFS on GPU. 10-100x faster than networkx on large graphs. |
+| **RAPIDS cuGraph** | GPU-accelerated graph algorithms | PageRank, Louvain, BFS on GPU. |
 | **CUDA** | Foundation runtime | Everything runs on CUDA 12.5. Unified memory model across all components. |
 
 ---
@@ -144,7 +144,7 @@ Details, configuration and limits are in the [Guardrails Guide](GUARDRAILS_GUIDE
 
 ### What It Does
 
-cuGraph runs graph algorithms directly on the GPU, providing 10-100x speedup over CPU-based alternatives for large graphs.
+cuGraph runs graph algorithms directly on the GPU.
 
 ### Algorithms Used
 
@@ -189,11 +189,5 @@ FROM nvcr.io/nvidia/rapidsai/base:24.12-cuda12.5-py3.12
 
 ### GPU Memory Management
 
-| Component | Typical VRAM | Notes |
-|:---|:---|:---|
-| NIM (Llama 3.1 8B) | ~15GB | Varies by quantization |
-| Triton (embedding) | ~1GB | nomic-embed-text v1.5 |
-| cuGraph | <1GB | Scales with graph size |
-| **Total** | **~17GB** | Estimate, not measured |
-
+NIM, Triton and cuGraph share the GPU. Their memory use has not been measured here.
 For GPUs with less VRAM, reduce NIM model size or run the embedding model on CPU.

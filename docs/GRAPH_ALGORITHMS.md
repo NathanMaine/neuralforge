@@ -279,15 +279,7 @@ DISCOVERY_MIN_SIMILARITY=0.65
 
 ---
 
-## Performance: cuGraph vs networkx
+## cuGraph and networkx
 
-| Operation | 1K nodes | 10K nodes | 100K nodes |
-|:---|:---:|:---:|:---:|
-| PageRank (cuGraph) | <1ms | ~5ms | ~50ms |
-| PageRank (networkx) | ~10ms | ~500ms | ~30s |
-| Louvain (cuGraph) | <1ms | ~10ms | ~100ms |
-| Louvain (networkx) | ~50ms | ~2s | ~120s |
-
-*Approximate. Actual performance depends on graph density and GPU model.*
-
-The crossover point where cuGraph becomes faster than networkx is typically around 1,000-5,000 nodes. Below that, networkx overhead is negligible. NeuralForge uses cuGraph by default when available, regardless of graph size, for consistency.
+NeuralForge uses cuGraph when it is installed, whatever the graph size, and networkx
+otherwise. The two have not been timed against each other here.
