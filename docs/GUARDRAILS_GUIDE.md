@@ -31,11 +31,12 @@ Separately from NeMo, retrieved passages scoring below `RETRIEVAL_MIN_SCORE` (de
 | Situation | Status | `error.type` / `error.code` |
 |:---|:---|:---|
 | A rail blocks the message | `403` | `guardrails_blocked` |
+| The message is over 15,000 characters, too long for the input check | `403` | `guardrails_blocked` |
 | A rail cannot run (model unreachable, for example) | `503` | `guardrails_unavailable` |
 
 A rail that cannot run never lets the request through. Blocks are logged as warnings with the rail name; the message text is not logged by the rail.
 
-The output rail needs the whole answer, so with guardrails on a `"stream": true` request is answered in one chunk after generation finishes.
+The output rail needs the whole answer, so with guardrails on a `"stream": true` request is answered in one chunk after generation finishes. The model has `NIM_TIMEOUT` seconds (default 120) to finish.
 
 ## Configuration
 

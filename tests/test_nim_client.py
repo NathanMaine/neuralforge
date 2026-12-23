@@ -488,3 +488,23 @@ class TestStreamCompletion:
         assert len(results) == 2
         assert results[0]["choices"][0]["delta"]["content"] == "a"
         assert results[1]["choices"][0]["delta"]["content"] == "b"
+
+
+@pytest.mark.asyncio
+async def test_generation_waits_as_long_as_configured(monkeypatch):
+    # Guarded streams are generated in one call, so a short read timeout would
+    # turn every long answer into an error.
+    seen = []
+
+    class _Client(httpx.AsyncClient):
+        def __init__(self, **kwargs):
+            seen.append(kwargs["timeout"])
+            super().__init__(transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, json={"choices": []})
+            ))
+
+    monkeypatch.setattr(nim_client.config, "NIM_TIMEOUT", 240.0)
+    monkeypatch.setattr(nim_client.httpx, "AsyncClient", _Client)
+    await nim_client.chat_completion([{"role": "user", "content": "hi"}])
+
+    assert seen[0].read == 240.0 and seen[0].connect == 10.0

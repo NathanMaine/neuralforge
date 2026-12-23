@@ -59,6 +59,7 @@ def test_documented_overrides_reach_the_api_container():
     defaults = {
         "GUARDRAILS_ENABLED": "true",
         "GUARDRAILS_TOPIC": "",
+        "NIM_TIMEOUT": "120",
         "RETRIEVAL_MIN_SCORE": "0.45",
         "DISCOVERY_MIN_SIMILARITY": "0.65",
         "NEURALFORGE_ALLOWED_HOSTS": "localhost,127.0.0.1,::1",

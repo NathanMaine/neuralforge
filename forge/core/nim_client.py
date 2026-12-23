@@ -10,7 +10,9 @@ import forge.config as config
 
 log = logging.getLogger(__name__)
 
-_TIMEOUT = httpx.Timeout(30.0, connect=10.0)
+
+def _timeout() -> httpx.Timeout:
+    return httpx.Timeout(config.NIM_TIMEOUT, connect=10.0)
 
 
 class NIMStreamError(Exception):
@@ -36,7 +38,7 @@ async def chat_completion(
         "stream": stream,
     }
     try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+        async with httpx.AsyncClient(timeout=_timeout()) as client:
             resp = await client.post(url, json=payload)
             resp.raise_for_status()
             data = resp.json()
@@ -137,7 +139,7 @@ async def stream_completion(
         "stream": True,
     }
     try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+        async with httpx.AsyncClient(timeout=_timeout()) as client:
             async with client.stream("POST", url, json=payload) as resp:
                 resp.raise_for_status()
                 async for line in resp.aiter_lines():

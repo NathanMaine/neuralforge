@@ -15,6 +15,9 @@ from forge.guardrails import actions
 
 logger = logging.getLogger(__name__)
 
+# Below the input check prompt's max_length in config.yml, leaving room for the prompt.
+MAX_INPUT_CHARS = 15000
+
 # NeMo reports usage to NVIDIA unless told not to. Set before it is imported.
 os.environ.setdefault("NEMO_GUARDRAILS_NO_USAGE_STATS", "1")
 
@@ -93,6 +96,14 @@ class GuardrailsEngine:
         """
         if not self.enabled or self._rails is None:
             return {"allowed": True, "reason": None, "scrubbed_query": query}
+
+        if len(query) > MAX_INPUT_CHARS:
+            actions.log_rail_decision_sync("input", False, "message too long to check")
+            return {
+                "allowed": False,
+                "reason": f"Message is too long for the input check (limit {MAX_INPUT_CHARS} characters)",
+                "scrubbed_query": query,
+            }
 
         result = await self._check([{"role": "user", "content": query}], RailType.INPUT)
         if result.status == RailStatus.BLOCKED:

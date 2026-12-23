@@ -186,3 +186,20 @@ async def test_weak_matches_are_left_out_of_chat_context(monkeypatch):
     sent = json.dumps(model.call_args.args[0])
     assert "relevant passage" in sent
     assert "unrelated passage" not in sent
+
+
+@pytest.mark.asyncio
+async def test_a_long_ordinary_message_is_still_judged(engine):
+    PROMPTS.clear()
+    result = await engine.check_input("word " * 2900)  # 14 500 characters
+    assert result["allowed"] is True
+    assert len(PROMPTS) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_message_too_long_to_judge_says_so(engine):
+    PROMPTS.clear()
+    result = await engine.check_input("word " * 3400)  # 17 000 characters
+    assert result["allowed"] is False
+    assert "too long" in result["reason"]
+    assert PROMPTS == []

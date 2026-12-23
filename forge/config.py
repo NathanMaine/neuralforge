@@ -4,6 +4,8 @@ import os
 # NIM (LLM via TensorRT-LLM)
 NIM_URL = os.environ.get("NIM_URL", "http://nim-llm:8000")
 NIM_MODEL = os.environ.get("NIM_MODEL", "meta/llama-3.1-8b-instruct")
+# Seconds to wait for the model to answer (or, when streaming, between chunks).
+NIM_TIMEOUT = float(os.environ.get("NIM_TIMEOUT", "120"))
 
 # Triton (embedding + reranking)
 TRITON_URL = os.environ.get("TRITON_URL", "http://triton-embed:8000")
