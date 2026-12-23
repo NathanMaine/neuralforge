@@ -65,10 +65,10 @@ pip install httpx onnx
 python scripts/download_model.py
 ```
 
-Then launch:
+Then launch. `--wait` returns once the containers are up and the API answers:
 
 ```bash
-docker compose up -d
+docker compose up -d --wait
 ```
 
 This starts 4 containers:
