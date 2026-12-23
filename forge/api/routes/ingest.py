@@ -3,6 +3,7 @@ import asyncio
 import logging
 import os
 import tempfile
+from pathlib import Path
 from datetime import datetime
 from typing import Optional
 
@@ -114,7 +115,11 @@ async def upload_document(
         # Load document
         doc = await asyncio.to_thread(load_document, tmp_path)
         doc_text = doc.get("text", "")
-        doc_title = title or doc.get("title", file.filename or "untitled")
+        # A loader with no embedded title falls back to the temp file's name.
+        embedded = doc.get("title", "")
+        if embedded == Path(tmp_path).stem:
+            embedded = ""
+        doc_title = title or embedded or Path(file.filename).stem
 
         if not doc_text.strip():
             raise HTTPException(status_code=400, detail="Document contains no extractable text")
