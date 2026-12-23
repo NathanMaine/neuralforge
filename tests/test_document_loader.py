@@ -323,3 +323,36 @@ class TestLoadDocument:
             writer.writerow(["1", "2"])
         result = load_document(str(f))
         assert result["metadata"]["format"] == "csv"
+
+
+def _docx(path, document: str) -> str:
+    with zipfile.ZipFile(str(path), "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("word/document.xml", document)
+    return str(path)
+
+
+def test_docx_keeps_paragraphs_and_no_markup(tmp_path):
+    # "<w:t" also begins <w:tbl>, <w:tc> and <w:tab/>, and Word splits words
+    # across runs.
+    document = (
+        '<w:document><w:body>'
+        '<w:p><w:r><w:t>Quan</w:t></w:r>'
+        '<w:r><w:t xml:space="preserve">tization &amp; pruning</w:t></w:r></w:p>'
+        '<w:tbl><w:tblPr/><w:tr><w:tc>'
+        '<w:p><w:r><w:t>Bits</w:t></w:r><w:r><w:tab/><w:t>4</w:t></w:r></w:p>'
+        '</w:tc></w:tr></w:tbl>'
+        '</w:body></w:document>'
+    )
+
+    text = load_docx(_docx(tmp_path / "table.docx", document))["text"]
+
+    assert text == "Quantization & pruning\n\nBits 4"
+
+
+def test_docx_that_unpacks_too_large_is_refused(tmp_path, monkeypatch):
+    # A few kilobytes of zip can expand to gigabytes of text.
+    monkeypatch.setattr("forge.config.MAX_UPLOAD_MB", 1, raising=False)
+    document = "<w:p><w:r><w:t>" + "a" * 2 * 1024 * 1024 + "</w:t></w:r></w:p>"
+
+    with pytest.raises(ValueError, match="MAX_UPLOAD_MB"):
+        load_docx(_docx(tmp_path / "bomb.docx", document))

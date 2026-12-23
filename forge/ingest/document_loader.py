@@ -5,6 +5,7 @@ The top-level :func:`load_document` dispatches to the correct loader
 based on file extension.
 """
 import csv
+import html
 import io
 import logging
 import os
@@ -12,10 +13,29 @@ import threading
 from pathlib import Path
 from typing import Optional
 
+from forge import config
+
 logger = logging.getLogger(__name__)
 
 # PyMuPDF does not support multithreaded use, and uploads parse in threads.
 _PDF_LOCK = threading.Lock()
+
+
+class DocumentTooLarge(ValueError):
+    """The file, or what it unpacks to, is over ``MAX_UPLOAD_MB``."""
+
+
+def too_large() -> DocumentTooLarge:
+    return DocumentTooLarge(
+        f"File is larger than {config.MAX_UPLOAD_MB} MB. Set MAX_UPLOAD_MB to allow it."
+    )
+
+
+def _read_part(archive, name: str) -> str:
+    # Checked before unpacking: a small zip can expand to gigabytes.
+    if archive.getinfo(name).file_size > config.MAX_UPLOAD_MB * 1024 * 1024:
+        raise too_large()
+    return archive.read(name).decode("utf-8")
 
 
 def load_pdf(filepath: str) -> dict:
@@ -104,22 +124,24 @@ def load_docx(filepath: str) -> dict:
     with zipfile.ZipFile(filepath, "r") as zf:
         # Extract document.xml for body text
         if "word/document.xml" in zf.namelist():
-            xml = zf.read("word/document.xml").decode("utf-8")
-            # Extract text from <w:t> elements
-            texts = re.findall(r"<w:t[^>]*>(.*?)</w:t>", xml, re.DOTALL)
-            # Group by paragraphs (rough: split on </w:p>)
-            raw = " ".join(texts)
-            if raw.strip():
-                paragraphs.append(raw.strip())
+            xml = _read_part(zf, "word/document.xml")
+            for block in xml.split("</w:p>"):
+                block = re.sub(r"<w:(?:tab|br|cr)\b[^>]*/>", "<w:t> </w:t>", block)
+                # Only <w:t> itself: <w:tbl> and <w:tab/> also start with "<w:t".
+                # Runs join with nothing between them, as Word splits words.
+                text = "".join(re.findall(
+                    r"<w:t(?:\s[^>]*)?(?<!/)>(.*?)</w:t>", block, re.DOTALL))
+                if text.strip():
+                    paragraphs.append(html.unescape(text).strip())
 
         # Try to get title from core.xml
         if "docProps/core.xml" in zf.namelist():
-            core_xml = zf.read("docProps/core.xml").decode("utf-8")
+            core_xml = _read_part(zf, "docProps/core.xml")
             title_match = re.search(
                 r"<dc:title>(.*?)</dc:title>", core_xml, re.DOTALL
             )
             if title_match and title_match.group(1).strip():
-                title = title_match.group(1).strip()
+                title = html.unescape(title_match.group(1)).strip()
 
     full_text = "\n\n".join(paragraphs)
 

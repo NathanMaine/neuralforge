@@ -132,6 +132,8 @@ Fields:
 
 Supported extensions are taken from `LOADERS` in [forge/ingest/document_loader.py](../forge/ingest/document_loader.py).
 
+A file over `MAX_UPLOAD_MB` (default 100), or a DOCX that unpacks to more than that, returns `413` and stores nothing.
+
 Current behavior:
 
 - Saves upload to a temp file.

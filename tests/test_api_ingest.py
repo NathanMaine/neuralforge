@@ -1,5 +1,6 @@
 """Tests for forge.api.routes.ingest -- upload, scrape, auto-capture."""
 import io
+import zipfile
 import pytest
 from unittest.mock import patch, MagicMock, AsyncMock
 from fastapi.testclient import TestClient
@@ -180,3 +181,25 @@ class TestAutoCapture:
             })
         assert resp.status_code == 200
         assert "pii_scrubbed" in resp.json()
+
+
+@pytest.mark.parametrize("name, content", [
+    ("big.txt", b"a " * (600 * 1024)),
+    ("bomb.docx", None),
+])
+def test_an_upload_over_the_limit_is_refused(client, monkeypatch, name, content):
+    monkeypatch.setattr("forge.config.MAX_UPLOAD_MB", 1, raising=False)
+    if content is None:  # small on the wire, 2 MB once unpacked
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("word/document.xml",
+                             "<w:p><w:r><w:t>" + "a" * 2 * 1024 * 1024 + "</w:t></w:r></w:p>")
+        content = buffer.getvalue()
+
+    with patch("forge.api.routes.ingest.ingest_chunks",
+               new_callable=AsyncMock, return_value=1) as stored:
+        response = client.post("/api/ingest/documents", files={"file": (name, content)})
+
+    assert response.status_code == 413
+    assert "MAX_UPLOAD_MB" in response.json()["detail"]
+    stored.assert_not_called()

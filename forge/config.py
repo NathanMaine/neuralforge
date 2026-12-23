@@ -35,6 +35,9 @@ GUARDRAILS_TOPIC = os.environ.get("GUARDRAILS_TOPIC", "").strip()
 # Passages scoring below this cosine similarity are not given to the model.
 RETRIEVAL_MIN_SCORE = float(os.environ.get("RETRIEVAL_MIN_SCORE", "0.45"))
 
+# Largest file the upload route accepts, and largest part a DOCX may unpack to.
+MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "100"))
+
 # Data
 DATA_DIR = os.environ.get("DATA_DIR", "data")
 LOG_DIR = os.environ.get("LOG_DIR", "data/logs")

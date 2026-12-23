@@ -10,10 +10,13 @@ from typing import Optional
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
+from forge import config
 from forge.ingest.blog_scraper import add_source, load_sources, scrape_blog
 from forge.ingest.chunker import chunk_text
 from forge.ingest.conversation_miner import mine_conversation
-from forge.ingest.document_loader import load_document, LOADERS
+from forge.ingest.document_loader import (
+    LOADERS, DocumentTooLarge, load_document, too_large,
+)
 from forge.ingest.pii_scrubber import scrub_pii
 from forge.ingest.upserter import ingest_chunks
 from forge.ingest.url_guard import BlockedURL, check_url
@@ -114,15 +117,22 @@ async def upload_document(
             detail=f"Unsupported file type '{ext}'. Supported: {supported}",
         )
 
+    limit = config.MAX_UPLOAD_MB * 1024 * 1024
+    content = await file.read(limit + 1)
+    if len(content) > limit:
+        raise HTTPException(status_code=413, detail=str(too_large()))
+
     # Save to temp file
     with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
-        content = await file.read()
         tmp.write(content)
         tmp_path = tmp.name
 
     try:
         # Load document
-        doc = await asyncio.to_thread(load_document, tmp_path)
+        try:
+            doc = await asyncio.to_thread(load_document, tmp_path)
+        except DocumentTooLarge as exc:
+            raise HTTPException(status_code=413, detail=str(exc))
         doc_text = doc.get("text", "")
         # A loader with no embedded title falls back to the temp file's name.
         embedded = doc.get("title", "")
