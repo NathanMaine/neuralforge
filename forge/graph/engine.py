@@ -25,6 +25,9 @@ from forge.graph.store import GraphStore
 
 logger = logging.getLogger(__name__)
 
+# PageRank damping factor: the default in networkx and in cuGraph.
+_DAMPING = 0.85
+
 try:
     import cudf
     import cugraph
@@ -217,14 +220,37 @@ class GraphEngine:
             Mapping of node ID to PageRank score.
         """
         self._maybe_reload()
-        if self._graph is None or (not HAS_CUGRAPH and self._graph.number_of_nodes() == 0):
+        if HAS_CUGRAPH:
+            return self._cugraph_pagerank()
+
+        if self._graph is None or self._graph.number_of_nodes() == 0:
             return {}
-
-        if HAS_CUGRAPH:  # pragma: no cover
-            result = cugraph.pagerank(self._graph)
-            return dict(zip(result["vertex"].to_pandas(), result["pagerank"].to_pandas()))
-
         return nx.pagerank(self._graph, personalization=personalization)
+
+    def _cugraph_pagerank(self) -> dict[str, float]:
+        """PageRank on the GPU, with the nodes that have no edges added back.
+
+        cuGraph sees only the edge list. A node without edges links nowhere, so
+        its score, and how much it lowers the others, follow from the result.
+        """
+        nodes = list(self.store.nodes_df["id"])
+        if self._graph is None:
+            return dict.fromkeys(nodes, 1 / len(nodes)) if nodes else {}
+
+        result = cugraph.pagerank(self._graph)
+        scores = dict(zip(result["vertex"].to_pandas(), result["pagerank"].to_pandas()))
+        unlinked = [node for node in nodes if node not in scores]
+        if not unlinked:
+            return scores
+
+        sources = set(self._edges["source_id"])
+        dangling = sum(score for node, score in scores.items() if node not in sources)
+        # What every node gets from random jumps and from nodes with no way out.
+        share = (1 - _DAMPING + _DAMPING * dangling) / len(scores)
+        scale = 1 / (1 + len(unlinked) * share)
+        scores = {node: score * scale for node, score in scores.items()}
+        scores.update(dict.fromkeys(unlinked, share * scale))
+        return scores
 
     def find_communities(self) -> dict[str, int]:
         """Detect communities using Louvain algorithm.

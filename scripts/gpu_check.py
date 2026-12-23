@@ -27,14 +27,17 @@ def _groups(communities: dict) -> set:
 
 
 def _example(store: GraphStore):
-    """Two tightly linked groups of four, joined by one edge."""
+    """Two tightly linked groups of four, joined by one edge, and a node with none."""
     ids = [store.add_node(f"n{i}", NodeType.concept).id for i in range(8)]
     links = [(a, b) for group in (ids[:4], ids[4:])
              for i, a in enumerate(group) for b in group[i + 1:]]
     links.append((ids[3], ids[4]))
     for source, target in links:
         store.add_edge(source, target, EdgeType.related_to)
-    return ids, nx.DiGraph(links)
+    ids.append(store.add_node("unlinked", NodeType.concept).id)
+    reference = nx.DiGraph(links)
+    reference.add_nodes_from(ids)
+    return ids, reference
 
 
 def main() -> int:
@@ -56,9 +59,9 @@ def main() -> int:
             return f"scores within {worst:.5f} of networkx"
 
         def communities():
-            want = {frozenset(ids[:4]), frozenset(ids[4:])}
+            want = {frozenset(ids[:4]), frozenset(ids[4:8]), frozenset(ids[8:])}
             got = _groups(engine.find_communities())
-            assert got == want, f"expected two groups of four, got sizes {sorted(map(len, got))}"
+            assert got == want, f"expected two groups of four and one alone, got sizes {sorted(map(len, got))}"
             return "the two groups were found"
 
         def shortest_path():

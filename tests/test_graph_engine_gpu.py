@@ -37,6 +37,12 @@ def _louvain(graph):
     return {"vertex": _Column(vertices), "partition": _Column(partitions)}, 0.0
 
 
+def _pagerank(graph):
+    """Like cuGraph, this only knows the nodes that appear in the edge list."""
+    scores = networkx.pagerank(networkx.DiGraph(graph.edges))
+    return {"vertex": _Column(scores), "pagerank": _Column(scores.values())}
+
+
 @pytest.fixture
 def gpu(monkeypatch, tmp_path):
     """Alice -> Graphs -> Bob, a separate pair, and a node with no edges."""
@@ -44,7 +50,7 @@ def gpu(monkeypatch, tmp_path):
     monkeypatch.setattr(engine_module, "cudf",
                         SimpleNamespace(DataFrame=pd.DataFrame), raising=False)
     monkeypatch.setattr(engine_module, "cugraph",
-                        SimpleNamespace(Graph=_Graph, louvain=_louvain,
+                        SimpleNamespace(Graph=_Graph, louvain=_louvain, pagerank=_pagerank,
                                         shortest_path=lambda graph, source: None),
                         raising=False)
     store = GraphStore(data_dir=str(tmp_path))
@@ -98,3 +104,30 @@ def test_a_point_in_time_view_applies_to_paths(gpu):
 
     assert engine.shortest_path(ids["alice"], ids["dave"]) == [ids["alice"], ids["dave"]]
     assert engine.shortest_path(ids["alice"], ids["bob"]) == []
+
+
+def _expected_pagerank(store):
+    """networkx over every node and current edge, including the unlinked ones."""
+    edges = store.current_edges()
+    graph = networkx.DiGraph(list(zip(edges["source_id"], edges["target_id"])))
+    graph.add_nodes_from(store.nodes_df["id"])
+    return networkx.pagerank(graph)
+
+
+def test_pagerank_scores_nodes_without_edges(gpu):
+    engine, _ = gpu
+    engine.store.add_node("also alone", NodeType.concept)
+
+    scores = engine.pagerank()
+
+    assert scores == pytest.approx(_expected_pagerank(engine.store), abs=1e-4)
+    assert sum(scores.values()) == pytest.approx(1.0)
+
+
+def test_pagerank_of_a_graph_without_edges_is_uniform(gpu, tmp_path):
+    store = GraphStore(data_dir=str(tmp_path / "bare"))
+    ids = [store.add_node(name, NodeType.concept).id for name in ("a", "b", "c", "d")]
+    engine = engine_module.GraphEngine(store, reload_interval=3600)
+    engine.load()
+
+    assert engine.pagerank() == pytest.approx(dict.fromkeys(ids, 0.25))
