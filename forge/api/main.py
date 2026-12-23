@@ -57,7 +57,8 @@ async def lifespan(app: FastAPI):
             f"NEURALFORGE_BIND={config.BIND} opens the API to the network. "
             "Set NEURALFORGE_API_KEY, or leave NEURALFORGE_BIND unset."
         )
-    if config.NIM_MODEL.startswith("nvcr.io/"):
+    # "/nim/" also catches a copy of the image in a private registry.
+    if config.NIM_MODEL.startswith("nvcr.io/") or "/nim/" in config.NIM_MODEL:
         raise RuntimeError(
             f"NIM_MODEL={config.NIM_MODEL} is a container image, not a model name. "
             "Move it to NIM_IMAGE and set NIM_MODEL to the model that image serves, "

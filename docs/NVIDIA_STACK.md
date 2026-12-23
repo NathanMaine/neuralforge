@@ -32,7 +32,7 @@ NIM packages a production-ready LLM behind an OpenAI-compatible API. NeuralForge
 ```yaml
 # docker-compose.yml
 nim-llm:
-  image: nvcr.io/nim/meta/llama-3.1-8b-instruct:latest
+  image: ${NIM_IMAGE:-nvcr.io/nim/meta/llama-3.1-8b-instruct:latest}
   environment:
     NGC_API_KEY: ${NGC_API_KEY}
 ```

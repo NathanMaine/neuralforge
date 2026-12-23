@@ -37,12 +37,11 @@ class TestNIMDefaults:
         assert cfg.NIM_MODEL == "nvidia/nemotron-70b"
 
 
-def test_startup_refuses_a_container_image_as_the_model_name(monkeypatch):
-    # NIM_MODEL used to hold the image, so an older .env still has one there.
+def _start_with_model(monkeypatch, name):
+    """Run startup with this NIM_MODEL, stopping it before it touches anything."""
     from forge.api import main
 
-    monkeypatch.setattr(main.config, "NIM_MODEL",
-                        "nvcr.io/nim/meta/llama-3.1-8b-instruct:latest")
+    monkeypatch.setattr(main.config, "NIM_MODEL", name)
     monkeypatch.setattr(main.config, "BIND", "127.0.0.1")
     monkeypatch.setattr(main, "GraphStore",
                         MagicMock(side_effect=AssertionError("startup went ahead")))
@@ -51,8 +50,27 @@ def test_startup_refuses_a_container_image_as_the_model_name(monkeypatch):
         async with main.lifespan(main.app):
             pass
 
+    asyncio.run(start())
+
+
+@pytest.mark.parametrize("image", [
+    "nvcr.io/nim/meta/llama-3.1-8b-instruct:latest",
+    "registry.corp.example:5000/nim/meta/llama-3.1-8b-instruct:latest",
+])
+def test_startup_refuses_a_container_image_as_the_model_name(monkeypatch, image):
+    # NIM_MODEL used to hold the image, so an older .env still has one there.
     with pytest.raises(RuntimeError, match="NIM_IMAGE"):
-        asyncio.run(start())
+        _start_with_model(monkeypatch, image)
+
+
+@pytest.mark.parametrize("name", [
+    "meta/llama-3.1-8b-instruct",
+    "llama3.1:8b-instruct-q4_K_M",
+    "hf.co/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF:Q4_K_M",
+])
+def test_startup_accepts_model_names(monkeypatch, name):
+    with pytest.raises(AssertionError, match="startup went ahead"):
+        _start_with_model(monkeypatch, name)
 
 
 class TestTritonDefaults:
