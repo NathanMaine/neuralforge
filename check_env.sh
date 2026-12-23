@@ -160,7 +160,7 @@ fi
 
 # ── 9. Port Availability ─────────────────────────────────
 echo -e "${BOLD}Ports${NC}"
-PORTS=(8090 8000 8001 6333)
+PORTS=("${NEURALFORGE_PORT:-8090}" "${NIM_PORT:-8000}" "${TRITON_HTTP_PORT:-8001}" "${QDRANT_HTTP_PORT:-6333}")
 PORT_NAMES=("NeuralForge API" "NIM LLM" "Triton HTTP" "Qdrant")
 for i in "${!PORTS[@]}"; do
     PORT=${PORTS[$i]}

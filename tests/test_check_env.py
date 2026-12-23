@@ -7,7 +7,7 @@ import pytest
 _SCRIPT = Path(__file__).resolve().parent.parent / "check_env.sh"
 
 
-def _preflight(tmp_path: Path, vram: str) -> str:
+def _preflight(tmp_path: Path, vram: str, **settings) -> str:
     """Run check_env.sh with stand-ins for the GPU tools and Docker."""
     tools = tmp_path / "bin"
     tools.mkdir()
@@ -20,7 +20,7 @@ def _preflight(tmp_path: Path, vram: str) -> str:
         stub = tools / name
         stub.write_text(f"#!/bin/sh\n{body}\n")
         stub.chmod(0o755)
-    env = {"PATH": f"{tools}:/usr/bin:/bin", "NGC_API_KEY": "nvapi-test-key-000000"}
+    env = {"PATH": f"{tools}:/usr/bin:/bin", "NGC_API_KEY": "nvapi-test-key-000000", **settings}
     result = subprocess.run(
         ["bash", str(_SCRIPT)], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60,
     )
@@ -41,3 +41,10 @@ def test_preflight_survives_a_gpu_with_unified_memory(tmp_path, vram):
     out = _preflight(tmp_path, vram)
     assert "Could not query VRAM" in out
     assert "checks)" in out
+
+
+def test_preflight_checks_the_ports_that_are_configured(tmp_path):
+    out = _preflight(tmp_path, "24576", NEURALFORGE_PORT="18090", NIM_PORT="18000",
+                     TRITON_HTTP_PORT="18001", QDRANT_HTTP_PORT="16333")
+    for port in ("18090", "18000", "18001", "16333"):
+        assert f"Port {port} " in out
