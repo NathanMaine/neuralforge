@@ -1,4 +1,5 @@
 """Search API route with layered context + BM25 keyword boost."""
+import asyncio
 import logging
 import re
 from typing import Optional
@@ -70,7 +71,9 @@ async def search(
         vec = await embeddings.get_embedding(query)
         if vec is None:
             raise BackendUnavailable("embedding service")
-        return qdrant_client.search_vectors(vec, limit=limit, expert=expert)
+        return await asyncio.to_thread(
+            qdrant_client.search_vectors, vec, limit=limit, expert=expert
+        )
 
     # --- Deep search (more candidates, no compression) ---
     async def _deep_search_fn(query: str, limit: int = 5, expert: str | None = None):
@@ -78,7 +81,9 @@ async def search(
         if vec is None:
             raise BackendUnavailable("embedding service")
         candidates = limit * SEARCH_CANDIDATE_MULTIPLIER
-        return qdrant_client.search_vectors(vec, limit=candidates, expert=expert)
+        return await asyncio.to_thread(
+            qdrant_client.search_vectors, vec, limit=candidates, expert=expert
+        )
 
     try:
         # --- Build layered context ---

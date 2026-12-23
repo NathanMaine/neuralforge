@@ -23,8 +23,8 @@ async def get_dashboard():
     total_chunks = 0
     qdrant_status = "red"
     try:
-        total_chunks = qdrant_client.get_total_chunks()
-        qdrant_status = qdrant_client.get_status()
+        total_chunks = await asyncio.to_thread(qdrant_client.get_total_chunks)
+        qdrant_status = await asyncio.to_thread(qdrant_client.get_status)
     except Exception:
         pass
 
@@ -133,7 +133,9 @@ async def get_expert_detail(slug: str):
 
     chunk_count = 0
     try:
-        chunk_count = qdrant_client.count_chunks_for_expert(expert.name)
+        chunk_count = await asyncio.to_thread(
+            qdrant_client.count_chunks_for_expert, expert.name
+        )
     except Exception:
         pass
 

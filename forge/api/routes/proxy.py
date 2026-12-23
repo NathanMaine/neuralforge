@@ -8,6 +8,7 @@ GET /v1/models -- lists available models.
 Supports X-NeuralForge-Bypass header to skip RAG injection.
 Supports streaming and non-streaming responses.
 """
+import asyncio
 import json
 import logging
 import time
@@ -155,7 +156,9 @@ async def chat_completions(
             vec = await embeddings.get_embedding(q)
             if vec is None:
                 raise BackendUnavailable("embedding service")
-            hits = qdrant_client.search_vectors(vec, limit=limit, expert=expert)
+            hits = await asyncio.to_thread(
+                qdrant_client.search_vectors, vec, limit=limit, expert=expert
+            )
             # Retrieval filter: weak matches would only mislead the model.
             return [h for h in hits if h.get("score", 0.0) >= config.RETRIEVAL_MIN_SCORE]
 

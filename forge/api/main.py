@@ -3,6 +3,7 @@
 Initializes graph store, graph engine, bootstraps knowledge, and starts
 the background scheduler on startup.  Cleans up on shutdown.
 """
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -140,7 +141,7 @@ async def health_check():
 
     qdrant_status = "unknown"
     try:
-        qdrant_status = qdrant_client.get_status()
+        qdrant_status = await asyncio.to_thread(qdrant_client.get_status)
     except Exception:
         qdrant_status = "red"
 

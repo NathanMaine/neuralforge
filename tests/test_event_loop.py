@@ -3,12 +3,19 @@ import asyncio
 import io
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 from fastapi import UploadFile
 
+from forge.api.main import app
+from forge.api.routes import proxy
 from forge.api.routes.ingest import upload_document
+from forge.core.sync import DataSync
+from forge.graph.engine import GraphEngine
+from forge.graph.store import GraphStore
 from forge.ingest.blog_scraper import _seen_hashes, scrape_blog
 from forge.ingest.upserter import ingest_chunks
+from forge.mcp import tools
 
 
 def _on_event_loop() -> bool:
@@ -74,3 +81,60 @@ async def test_document_parsing_runs_off_the_loop():
             file=UploadFile(io.BytesIO(b"x"), filename="a.pdf"), creator="c", title=""
         )
     assert calls == [False]
+
+
+def _qdrant(calls: list):
+    """Stand in for Qdrant's HTTP calls, noting which thread each one ran on."""
+    def fake(path, **kwargs):
+        calls.append(_on_event_loop())
+        if path.endswith("/points/count"):
+            result = {"count": 1}
+        elif path.endswith("/points/search"):
+            result = []
+        else:
+            result = {"status": "green", "points_count": 1}
+        return httpx.Response(200, json={"result": result}, request=httpx.Request("GET", "http://q"))
+
+    return patch.multiple("forge.core.qdrant_client", _get=fake, _post=fake)
+
+
+@pytest.fixture
+def engine(tmp_path):
+    engine = GraphEngine(GraphStore(data_dir=str(tmp_path / "graph")))
+    DataSync(engine).register_expert("Ada")
+    embed = AsyncMock(return_value=[0.0])
+    with patch("forge.api.main.get_graph_engine", return_value=engine), \
+         patch("forge.api.main.get_guardrails_engine", return_value=None), \
+         patch("forge.core.embeddings.get_embedding", embed):
+        yield engine
+
+
+@pytest.mark.parametrize("method, url, body", [
+    ("GET", "/health", None),
+    ("GET", "/api/dashboard", None),
+    ("GET", "/api/expert/ada", None),
+    ("GET", "/api/search?q=memory+use&layers=3", None),
+    ("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": "memory use"}]}),
+])
+@pytest.mark.asyncio
+async def test_a_request_never_calls_qdrant_on_the_loop(engine, method, url, body):
+    calls: list[bool] = []
+    answer = {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+    transport = httpx.ASGITransport(app=app)
+    with _qdrant(calls), \
+         patch.object(proxy.nim_client, "chat_completion", AsyncMock(return_value=answer)):
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
+            response = await client.request(method, url, json=body)
+
+    assert response.status_code == 200
+    assert calls and not any(calls)
+
+
+@pytest.mark.parametrize("tool", ["search_experts", "get_context"])
+@pytest.mark.asyncio
+async def test_an_mcp_tool_never_calls_qdrant_on_the_loop(engine, tool):
+    calls: list[bool] = []
+    with _qdrant(calls):
+        await getattr(tools, tool)("memory use")
+
+    assert calls and not any(calls)

@@ -4,6 +4,7 @@
 status.  Each tool is an async function that returns a JSON-serializable
 result.
 """
+import asyncio
 import json
 import logging
 from typing import Optional
@@ -35,7 +36,7 @@ async def search_experts(query: str, limit: int = 10) -> str:
     if vec is None:
         return json.dumps({"results": [], "error": "embedding service unavailable"})
     try:
-        results = qdrant_client.search_vectors(vec, limit=limit)
+        results = await asyncio.to_thread(qdrant_client.search_vectors, vec, limit=limit)
     except BackendUnavailable as exc:
         return json.dumps({"results": [], "error": str(exc)})
     return json.dumps({"results": results, "count": len(results)})
@@ -77,7 +78,9 @@ async def get_context(
         vec = await embeddings.get_embedding(q)
         if vec is None:
             raise BackendUnavailable("embedding service")
-        hits = qdrant_client.search_vectors(vec, limit=limit, expert=expert)
+        hits = await asyncio.to_thread(
+            qdrant_client.search_vectors, vec, limit=limit, expert=expert
+        )
         return [h for h in hits if h.get("score", 0.0) >= config.RETRIEVAL_MIN_SCORE]
 
     try:
