@@ -6,6 +6,7 @@ the background scheduler on startup.  Cleans up on shutdown.
 import asyncio
 import logging
 import os
+import re
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -46,6 +47,24 @@ def get_guardrails_engine() -> GuardrailsEngine | None:
     return guardrails_engine
 
 
+_URL_QUERY = re.compile(r"(https?://[^\s?#]+\?)[^\s#]+")
+
+
+class _SafeFormatter(logging.Formatter):
+    """Keeps each message on one line and URL queries out of the log.
+
+    Names, titles and URLs come from outside: a newline in one would forge a
+    log line, and a private feed carries its token in the query string.
+    """
+
+    def formatMessage(self, record: logging.LogRecord) -> str:
+        record.message = record.message.replace("\r", "\\r").replace("\n", "\\n")
+        return super().formatMessage(record)
+
+    def format(self, record: logging.LogRecord) -> str:
+        return _URL_QUERY.sub(r"\1<redacted>", super().format(record))
+
+
 def _show_own_log_messages() -> None:
     """Print this package's progress messages.
 
@@ -56,7 +75,7 @@ def _show_own_log_messages() -> None:
     if package.handlers or logging.getLogger().handlers:
         return
     handler = logging.StreamHandler()
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    handler.setFormatter(_SafeFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     package.addHandler(handler)
     package.setLevel(logging.INFO)
 

@@ -28,6 +28,10 @@ try:
 except LookupError:
     pass
 logging.getLogger("httpx").info("third-party chatter")
+logging.getLogger("forge.ingest.upserter").info(
+    "Stored %s from %s",
+    "report\\nINFO forge.guardrails.actions: [RAIL_AUDIT] forged",
+    "https://feeds.example.com/rss?token=sk-live-123#top")
 """
 
 
@@ -51,3 +55,18 @@ def test_logging_set_up_by_the_host_is_not_doubled():
     printed = _printed_at_startup("logging.basicConfig(level=logging.INFO)")
 
     assert printed.count("NeuralForge starting up...") == 1
+
+
+def test_text_from_outside_cannot_forge_a_log_line():
+    lines = _printed_at_startup().splitlines()
+
+    assert not [line for line in lines if line.startswith("INFO forge.guardrails.actions")]
+    assert not [line for line in lines if " forge.guardrails.actions: " in line.split("Stored")[0]]
+    assert any("Stored report\\nINFO" in line for line in lines)
+
+
+def test_tokens_in_a_url_query_are_not_logged():
+    printed = _printed_at_startup()
+
+    assert "sk-live-123" not in printed
+    assert "https://feeds.example.com/rss?<redacted>#top" in printed
