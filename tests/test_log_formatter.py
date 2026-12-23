@@ -6,11 +6,12 @@ import time
 import pytest
 
 from forge.api.main import _SafeFormatter
+from forge.ingest.url_guard import BlockedURL, check_url
 
 
-def _written(message: str, exc_info=None) -> str:
+def _written(message: str, exc_info=None, args=None) -> str:
     record = logging.LogRecord(
-        "forge.test", logging.WARNING, __file__, 1, message, None, exc_info)
+        "forge.test", logging.WARNING, __file__, 1, message, args, exc_info)
     return _SafeFormatter("%(message)s").format(record)
 
 
@@ -60,3 +61,29 @@ def test_an_exception_message_cannot_start_a_line_of_its_own():
 
     assert "\x1b" not in written
     assert not [line for line in written.splitlines()[1:] if not line.startswith("    ")]
+
+
+@pytest.mark.parametrize("url", [
+    "https://feeds.example.com/rss?name=My Feed&key=sk-SECRET",
+    "HTTP://feeds.example.com/rss?name=a\tb&key=sk-SECRET",
+    " https://feeds.example.com/rss?name=a\xa0b&key=sk-SECRET",
+])
+def test_a_spaced_query_does_not_leak_from_a_logged_url(url):
+    written = _written("Added source: %s (%s)", args=("My feed", url))
+
+    assert "SECRET" not in written
+    assert "feeds.example.com/rss?<redacted>" in written
+
+
+def test_the_words_after_a_logged_url_are_kept():
+    written = _written("Stored %d chunks of %s today",
+                       args=(2, "https://feeds.example.com/a?b=1"))
+
+    assert written == "Stored 2 chunks of https://feeds.example.com/a?<redacted> today"
+
+
+def test_a_refused_url_with_a_spaced_query_does_not_leak():
+    with pytest.raises(BlockedURL) as refused:
+        check_url("http://127.0.0.1/rss?name=My Feed&key=sk-SECRET")
+
+    assert "SECRET" not in _written("Request failed: %s", args=(refused.value,))

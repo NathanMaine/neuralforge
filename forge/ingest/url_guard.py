@@ -5,6 +5,7 @@ import socket
 from urllib.parse import urljoin, urlsplit
 
 import requests
+from requests.utils import requote_uri
 from urllib3.util import parse_url
 
 _MAX_REDIRECTS = 5
@@ -16,6 +17,11 @@ _AMBIGUOUS = re.compile(r"[\\%@\s\x00-\x1f\x7f]")
 
 class BlockedURL(requests.RequestException):
     """The URL is not a public http(s) address."""
+
+
+def _shown(url: str) -> str:
+    """A URL for a message, encoded so that the log filter sees where it ends."""
+    return repr(requote_uri(url))
 
 
 def _resolve(host: str) -> list:
@@ -32,24 +38,24 @@ def check_url(url: str) -> str:
     """
     authority = _AUTHORITY.match(url)
     if not authority or _AMBIGUOUS.search(authority.group(1)):
-        raise BlockedURL(f"Only plain http and https URLs can be fetched: {url!r}")
+        raise BlockedURL(f"Only plain http and https URLs can be fetched: {_shown(url)}")
     try:
         # Check what requests will send, not the text we were given.
         prepared = requests.Request("GET", url.strip()).prepare().url or ""
         host = urlsplit(prepared).hostname
         connects_to = (parse_url(prepared).host or "").strip("[]").lower()
         if not host or host != connects_to or "%" in host:
-            raise BlockedURL(f"Cannot tell which host this URL names: {url!r}")
+            raise BlockedURL(f"Cannot tell which host this URL names: {_shown(url)}")
         infos = _resolve(host)
     except (ValueError, OSError, requests.RequestException) as exc:
         if isinstance(exc, BlockedURL):
             raise
-        raise BlockedURL(f"Cannot resolve or parse this URL: {url!r}") from exc
+        raise BlockedURL(f"Cannot resolve or parse this URL: {_shown(url)}") from exc
     for info in infos:
         address = ipaddress.ip_address(str(info[4][0]).split("%")[0])
         address = getattr(address, "ipv4_mapped", None) or address
         if not address.is_global or address.is_multicast:
-            raise BlockedURL(f"Refusing to fetch a non-public address: {url!r}")
+            raise BlockedURL(f"Refusing to fetch a non-public address: {_shown(url)}")
     return prepared
 
 
@@ -60,7 +66,7 @@ def safe_get(url: str, **kwargs) -> requests.Response:
         try:
             response = requests.get(url, allow_redirects=False, **kwargs)
         except ValueError as exc:  # requests parses the redirect target itself
-            raise BlockedURL(f"Unusable response from {url!r}") from exc
+            raise BlockedURL(f"Unusable response from {_shown(url)}") from exc
         if response.status_code not in _REDIRECTS:
             return response
         location = response.headers.get("location")
@@ -71,4 +77,4 @@ def safe_get(url: str, **kwargs) -> requests.Response:
             url = urljoin(url, location.encode("latin-1").decode("utf-8"))
         except ValueError as exc:
             raise BlockedURL(f"Unusable redirect target: {location!r}") from exc
-    raise BlockedURL(f"Too many redirects: {url}")
+    raise BlockedURL(f"Too many redirects: {_shown(url)}")

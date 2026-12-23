@@ -52,12 +52,21 @@ def get_guardrails_engine() -> GuardrailsEngine | None:
 # long value, which anyone who names a source or serves a sitemap controls.
 _URL_USERINFO = re.compile(r"(?<=://)[^/\s?#]*@")
 _QUERY = re.compile(r"\?[^\s#]+")
+_URL_START = re.compile(r"\s*https?://", re.IGNORECASE)
+_QUERY_TO_END = re.compile(r"\?[^#]+")
 # Everything that can end or erase a line, except the newline and the tab.
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]")
 
 
 def _escape(match: re.Match) -> str:
     return match.group().encode("unicode_escape").decode()
+
+
+def _without_query(value):
+    """Redact a URL logged on its own, where spaces do not mark its end."""
+    if isinstance(value, str) and _URL_START.match(value):
+        return _QUERY_TO_END.sub("?<redacted>", value)
+    return value
 
 
 class _SafeFormatter(logging.Formatter):
@@ -77,6 +86,10 @@ class _SafeFormatter(logging.Formatter):
         return "    " + text.replace("\n", "\n    ")
 
     def format(self, record: logging.LogRecord) -> str:
+        args = record.args
+        if isinstance(args, tuple):
+            record = logging.makeLogRecord(record.__dict__)
+            record.args = tuple(_without_query(value) for value in args)
         text = _URL_USERINFO.sub("<redacted>@", super().format(record))
         return _QUERY.sub("?<redacted>", text)
 
@@ -94,6 +107,8 @@ def _show_own_log_messages() -> None:
     handler.setFormatter(_SafeFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     package.addHandler(handler)
     package.setLevel(logging.INFO)
+    # A handler added to the root later would print every record uncleaned.
+    package.propagate = False
 
 
 @asynccontextmanager

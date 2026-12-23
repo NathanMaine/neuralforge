@@ -27,6 +27,7 @@ try:
     asyncio.run(start())
 except LookupError:
     pass
+{after}
 logging.getLogger("httpx").info("third-party chatter")
 logging.getLogger("forge.ingest.upserter").info(
     "Stored %s from %s",
@@ -35,9 +36,9 @@ logging.getLogger("forge.ingest.upserter").info(
 """
 
 
-def _printed_at_startup(before: str = "") -> str:
+def _printed_at_startup(before: str = "", after: str = "") -> str:
     result = subprocess.run(
-        [sys.executable, "-c", _START_AND_STOP.format(before=before)],
+        [sys.executable, "-c", _START_AND_STOP.format(before=before, after=after)],
         cwd=_REPOSITORY, capture_output=True, text=True, timeout=120,
     )
     assert result.returncode == 0, result.stderr
@@ -70,3 +71,11 @@ def test_tokens_in_a_url_query_are_not_logged():
 
     assert "sk-live-123" not in printed
     assert "https://feeds.example.com/rss?<redacted>#top" in printed
+
+
+def test_a_handler_added_later_does_not_reprint_records_uncleaned():
+    # A library that calls logging.info() with no handler on the root adds one.
+    printed = _printed_at_startup(after="logging.basicConfig()")
+
+    assert "sk-live-123" not in printed
+    assert printed.count("Stored report") == 1
