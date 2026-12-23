@@ -4,6 +4,7 @@ All HTTP requests and trafilatura calls are mocked.
 """
 import json
 import os
+from pathlib import Path
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch, mock_open
 
@@ -500,3 +501,24 @@ class TestSourceManagement:
             loaded = load_sources()
         assert len(loaded) == 1
         assert loaded[0]["url"] == "https://blog.example.com"
+
+
+def test_sources_are_kept_on_the_data_volume():
+    # The package folder is part of the image, so a rebuild discards it.
+    from forge import config
+    from forge.ingest import blog_scraper
+
+    assert blog_scraper._SOURCES_PATH == Path(config.DATA_DIR) / "sources.json"
+
+
+def test_sources_saved_in_the_old_place_are_kept(tmp_path, monkeypatch):
+    from forge.ingest import blog_scraper
+
+    old = tmp_path / "old.json"
+    old.write_text('[{"url": "https://a.example", "name": "A", "creator": "a"}]')
+    monkeypatch.setattr(blog_scraper, "_SOURCES_PATH", tmp_path / "data" / "sources.json")
+    monkeypatch.setattr(blog_scraper, "_OLD_SOURCES_PATH", old, raising=False)
+
+    add_source(url="https://b.example", name="B", creator="b")
+
+    assert [source["name"] for source in load_sources()] == ["A", "B"]

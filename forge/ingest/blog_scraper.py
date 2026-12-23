@@ -15,7 +15,7 @@ from urllib.parse import urljoin, urlparse
 
 import requests
 
-from forge.config import SCRAPE_REQUEST_DELAY, SCRAPE_REQUEST_TIMEOUT
+from forge.config import DATA_DIR, SCRAPE_REQUEST_DELAY, SCRAPE_REQUEST_TIMEOUT
 from forge.core.utils import content_hash, now_iso
 from forge.ingest.chunker import chunk_text
 from forge.ingest.pii_scrubber import scrub_pii
@@ -24,7 +24,9 @@ from forge.ingest.upserter import ingest_chunks
 
 logger = logging.getLogger(__name__)
 
-_SOURCES_PATH = Path(__file__).parent / "sources.json"
+_SOURCES_PATH = Path(DATA_DIR) / "sources.json"
+# Where sources were kept before; read until the first save under DATA_DIR.
+_OLD_SOURCES_PATH = Path(__file__).parent / "sources.json"
 
 # ---- User-Agent for polite scraping ----
 _HEADERS = {
@@ -45,10 +47,11 @@ def load_sources() -> list[dict]:
     list[dict]
         Each dict has at least ``url``, ``name``, and ``creator`` keys.
     """
-    if not _SOURCES_PATH.exists():
+    path = _SOURCES_PATH if _SOURCES_PATH.exists() else _OLD_SOURCES_PATH
+    if not path.exists():
         return []
     try:
-        with open(_SOURCES_PATH, "r") as f:
+        with open(path, "r") as f:
             data = json.load(f)
         if not isinstance(data, list):
             logger.warning("sources.json is not a list, returning empty")
@@ -92,6 +95,7 @@ def add_source(
         "added_at": now_iso(),
     }
     sources.append(entry)
+    _SOURCES_PATH.parent.mkdir(parents=True, exist_ok=True)
     with open(_SOURCES_PATH, "w") as f:
         json.dump(sources, f, indent=2)
     logger.info("Added source: %s (%s)", name, url)
