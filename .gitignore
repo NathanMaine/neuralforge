@@ -28,6 +28,12 @@ Thumbs.db
 
 # Data
 data/
+
+# Downloaded model files
+*.onnx
+*.onnx.part
+triton/.download/
+triton/models/embedding/tokenizer.json
 *.db
 *.sqlite3
 
@@ -55,3 +61,4 @@ benchmarks/results/*.csv
 # Private working notes (never publish)
 docs/LOCAL_*.md
 docs/RESEARCH.md
+triton/.local-models/

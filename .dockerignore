@@ -27,6 +27,12 @@ env/
 .DS_Store
 Thumbs.db
 
+# Model weights (mounted at runtime) and local data
+**/*.onnx
+triton/.download/
+triton/.local-models/
+data/
+
 # Secrets
 .env
 .env.*

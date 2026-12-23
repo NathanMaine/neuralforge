@@ -13,6 +13,8 @@ RERANK_MODEL = os.environ.get("RERANK_MODEL", "reranker")
 EMBED_CACHE_TTL = int(os.environ.get("EMBED_CACHE_TTL", "300"))
 EMBED_CACHE_MAX = int(os.environ.get("EMBED_CACHE_MAX", "500"))
 EMBED_BATCH_SIZE = int(os.environ.get("EMBED_BATCH_SIZE", "32"))
+EMBED_MAX_TOKENS = int(os.environ.get("EMBED_MAX_TOKENS", "8192"))
+TOKENIZER_PATH = os.environ.get("TOKENIZER_PATH", "triton/models/embedding/tokenizer.json")
 
 # Qdrant
 QDRANT_URL = os.environ.get("QDRANT_URL", "http://qdrant:6333")
