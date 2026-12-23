@@ -171,11 +171,12 @@ def sample_points(expert: str, limit: int) -> list[dict]:
     ]
 
 
-def get_all_expert_names() -> list[str]:
+def get_all_expert_names(strict: bool = False) -> list[str]:
     """Return a deduplicated, sorted list of all expert/creator names.
 
     Scrolls through *all* points in the collection, extracting the
-    ``creator`` payload field from each.  Returns an empty list on error.
+    ``creator`` payload field from each.  On an error it returns an empty
+    list, or raises :class:`BackendUnavailable` when *strict*.
     """
     experts: set[str] = set()
     offset: Optional[str | int] = None  # first call has no offset
@@ -207,15 +208,20 @@ def get_all_expert_names() -> list[str]:
             offset = next_offset
 
         return sorted(experts)
-    except httpx.TimeoutException:
+    except httpx.TimeoutException as exc:
         logger.warning("Timeout scrolling expert names from Qdrant")
-        return []
+        failure: Exception = exc
     except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            return []  # nothing ingested yet
         logger.warning("Qdrant returned %s scrolling expert names", exc.response.status_code)
-        return []
-    except Exception:
+        failure = exc
+    except Exception as exc:
         logger.exception("Unexpected error scrolling expert names")
-        return []
+        failure = exc
+    if strict:
+        raise BackendUnavailable("vector database") from failure
+    return []
 
 
 def search_vectors(

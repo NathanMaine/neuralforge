@@ -15,6 +15,12 @@ from forge.guardrails import actions
 
 logger = logging.getLogger(__name__)
 
+# NeMo's log lines quote the messages it checks. Set a level on "nemoguardrails"
+# before this module is imported to see them.
+_nemo_logger = logging.getLogger("nemoguardrails")
+if _nemo_logger.level == logging.NOTSET:
+    _nemo_logger.setLevel(logging.CRITICAL)
+
 # Below the input check prompt's max_length in config.yml, leaving room for the prompt.
 MAX_INPUT_CHARS = 15000
 

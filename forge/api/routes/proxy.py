@@ -69,8 +69,10 @@ async def chat_completions(
     messages = body.get("messages", [])
     if not messages:
         return _invalid_request("messages is required")
-    if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
-        return _invalid_request("messages must be a list of objects")
+    if not isinstance(messages, list) or not all(
+        isinstance(m, dict) and isinstance(m.get("role", ""), str) for m in messages
+    ):
+        return _invalid_request("messages must be a list of objects with a text role")
 
     stream = body.get("stream", False)
     max_tokens = body.get("max_tokens", 1000)
@@ -97,6 +99,11 @@ async def chat_completions(
     from forge.api.main import get_guardrails_engine
     guardrails = get_guardrails_engine()
     rails = guardrails if guardrails and guardrails.enabled else None
+
+    if rails and not all(_readable(m.get("content")) for m in messages):
+        return _invalid_request(
+            "With guardrails on, message content must be text, refusal or image_url parts"
+        )
 
     user_query = _last_user_text(messages)
     if not user_query:
@@ -295,12 +302,29 @@ def _buffered_stream(result: dict) -> StreamingResponse:
     )
 
 
+# Keys of a content part that hold text the model reads.
+_TEXT_KEYS = ("text", "refusal")
+_PART_TYPES = (*_TEXT_KEYS, "image_url")
+
+
+def _readable(content) -> bool:
+    """False if the model could be sent text that the rails do not see."""
+    if content is None or isinstance(content, str):
+        return True
+    return isinstance(content, list) and all(
+        isinstance(part, dict)
+        and part.get("type") in _PART_TYPES
+        and all(isinstance(part.get(key), (str, type(None))) for key in _TEXT_KEYS)
+        for part in content
+    )
+
+
 def _text_of(content) -> str:
     """Plain text of a message's content, including the list-of-parts form."""
     if isinstance(content, list):
         content = " ".join(
-            part["text"] for part in content
-            if isinstance(part, dict) and isinstance(part.get("text"), str)
+            part[key] for part in content if isinstance(part, dict)
+            for key in _TEXT_KEYS if isinstance(part.get(key), str)
         )
     return content.strip() if isinstance(content, str) else ""
 

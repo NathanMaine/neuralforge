@@ -121,7 +121,7 @@ NEURALFORGE_BIND=0.0.0.0
 NEURALFORGE_API_KEY=<output of: openssl rand -hex 32>
 ```
 
-Without a key, a server started with `uvicorn --host 0.0.0.0` or `docker run -p 8090:8090` refuses clients from other addresses.
+Without a key, a server started with `uvicorn --host 0.0.0.0` or `docker run -p 8090:8090` refuses clients from other addresses. Setting `NEURALFORGE_BIND` turns that check off, because behind Docker's port mapping every client looks remote. Set it only where it matches how the port is published, as compose does.
 
 Clients then send the key as `X-API-Key` or `Authorization: Bearer`. A browser prompts for it (leave the user name empty). `/health` stays open. The app refuses to start if it is told to bind publicly without a key. Traffic is plain HTTP, so put a TLS proxy in front of it on any network you do not trust.
 
@@ -227,7 +227,7 @@ NeuralForge runs graph algorithms directly on the GPU via RAPIDS cuGraph, with a
 
 Requests to `/v1/chat/completions` pass through NeMo Guardrails:
 
-- **PII masking** of user, assistant and tool messages before the model sees them (email, US phone, SSN, card and IP address patterns).
+- **PII masking** of user, assistant and tool messages, tool-call arguments included, before the model sees them (email, US phone, SSN, card and IP address patterns).
 - **Input check:** the model judges whether the message tries to override its instructions or asks for serious harm. Set `GUARDRAILS_TOPIC` to also refuse off-topic questions.
 - **Attribution check:** if the answer credits a person the graph does not contain, a caution is appended.
 

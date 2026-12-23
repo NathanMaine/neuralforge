@@ -22,7 +22,9 @@ latest user message ──> mask PII ──> input check ──> retrieval ─�
 
 The input check judges only the latest user message, and that message must contain text: a request without one gets `400`. Earlier turns are not judged.
 
-Personal data is masked in every user, assistant and tool message, because chat clients resend the history. System and developer messages are yours and are left unchanged.
+With guardrails on, message content must be a string or a list of `text`, `refusal` and `image_url` parts. Anything else gets `400`, because the rails cannot read it. Images are passed to the model unchecked and unmasked.
+
+Personal data is masked in every user, assistant and tool message, because chat clients resend the history. That includes tool-call arguments and other fields clients send back; message roles, call IDs and image data are left as they are. System and developer messages are yours and are left unchanged.
 
 Separately from NeMo, retrieved passages scoring below `RETRIEVAL_MIN_SCORE` (default 0.45) are not given to the model. That default comes from a small set of measurements with the bundled embedding model, so tune it on your own data.
 
@@ -34,7 +36,7 @@ Separately from NeMo, retrieved passages scoring below `RETRIEVAL_MIN_SCORE` (de
 | The message is over 15,000 characters, too long for the input check | `403` | `guardrails_blocked` |
 | A rail cannot run (model unreachable, for example) | `503` | `guardrails_unavailable` |
 
-A rail that cannot run never lets the request through. An error inside a rail's own Python action is reported as a block (`403`) rather than `503`. Blocks are logged as warnings with the rail name; the message text is not logged by the rail.
+A rail that cannot run never lets the request through. An error inside a rail's own Python action is reported as a block (`403`) rather than `503`. Blocks are logged as warnings with the rail name; the message text is not logged by the rail. NeMo's own log lines quote the messages it checks, so the `nemoguardrails` logger is set to `CRITICAL` unless it already has a level when the app loads.
 
 The output rail needs the whole answer, so with guardrails on a `"stream": true` request is answered in one chunk after generation finishes. The model has `NIM_TIMEOUT` seconds (default 120) to finish.
 

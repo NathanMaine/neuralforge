@@ -462,7 +462,7 @@ async def scrape_blog(
         count = await ingest_chunks(
             chunks=chunks,
             creator=creator,
-            title=article.get("title", ""),
+            title=scrub_pii(article.get("title") or "")[0],
             source=url,
             source_type="blog",
         )

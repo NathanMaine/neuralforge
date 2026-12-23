@@ -76,7 +76,7 @@ Retrying is safe: point IDs come from the content, so a repeat overwrites instea
 
 ## PII masking
 
-Email addresses, US phone numbers, social security numbers, card numbers and IP addresses are replaced with `[REDACTED]` before anything is stored. These are pattern matches. Names, street addresses and other identifying text are not removed.
+Email addresses, US phone numbers, social security numbers, card numbers and IP addresses are replaced with `[REDACTED]` in text, titles and file names before anything is stored. Web page addresses are kept as they are, so a source can still be opened. These are pattern matches. Names, street addresses and other identifying text are not removed.
 
 ## Chunking and embedding
 

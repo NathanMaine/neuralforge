@@ -57,14 +57,18 @@ def safe_get(url: str, **kwargs) -> requests.Response:
     """``requests.get`` that checks the URL and every redirect target."""
     for _ in range(_MAX_REDIRECTS + 1):
         url = check_url(url)
-        response = requests.get(url, allow_redirects=False, **kwargs)
+        try:
+            response = requests.get(url, allow_redirects=False, **kwargs)
+        except ValueError as exc:  # requests parses the redirect target itself
+            raise BlockedURL(f"Unusable response from {url!r}") from exc
         if response.status_code not in _REDIRECTS:
             return response
         location = response.headers.get("location")
         if not location:
             return response
         try:
-            url = urljoin(url, location)
+            # Header bytes arrive decoded as latin-1, and sites send UTF-8.
+            url = urljoin(url, location.encode("latin-1").decode("utf-8"))
         except ValueError as exc:
             raise BlockedURL(f"Unusable redirect target: {location!r}") from exc
     raise BlockedURL(f"Too many redirects: {url}")

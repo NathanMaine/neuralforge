@@ -4,6 +4,7 @@ These actions are registered with NeMo Guardrails and called from
 Colang flows.  Each action can be invoked standalone (for testing)
 or via the rails engine.
 """
+import json
 import logging
 import re
 from itertools import islice, takewhile
@@ -193,23 +194,40 @@ def log_rail_decision_sync(rail_name: str, decision: bool, reason: str) -> None:
     logger.log(level, "[RAIL_AUDIT] rail=%s | status=%s | reason=%s", rail_name, status, reason)
 
 
+# Values the model server matches on, and image data that masking would corrupt.
+_UNMASKED = ("role", "type", "id", "tool_call_id", "image_url")
+
+
 def mask_history(messages: list[dict]) -> list[dict]:
     """Copy *messages* with personal data masked outside operator instructions."""
 
-    def mask(content):
-        if isinstance(content, str):
-            return scrub_pii(content)[0]
-        if isinstance(content, list):
-            return [
-                {**part, "text": scrub_pii(part["text"])[0]}
-                if isinstance(part, dict) and isinstance(part.get("text"), str) else part
-                for part in content
-            ]
-        return content
+    def mask(value, keep=()):
+        if isinstance(value, dict):
+            return {
+                key: item if key in keep
+                else mask_arguments(item) if key == "arguments" and isinstance(item, str)
+                else mask(item, keep)
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [mask(item, keep) for item in value]
+        if isinstance(value, str):
+            return scrub_pii(value)[0]
+        if isinstance(value, (int, float)):
+            masked = scrub_pii(str(value))[0]
+            return value if masked == str(value) else masked
+        return value
+
+    def mask_arguments(text):
+        """Mask a tool call's JSON arguments so that they stay valid JSON."""
+        try:
+            return json.dumps(mask(json.loads(text)), ensure_ascii=False)
+        except (ValueError, RecursionError):
+            return scrub_pii(text)[0]
 
     return [
-        message if message.get("role") in ("system", "developer") or "content" not in message
-        else {**message, "content": mask(message["content"])}
+        message if message.get("role") in ("system", "developer")
+        else mask(message, _UNMASKED)
         for message in messages
     ]
 
@@ -246,8 +264,16 @@ _CLAIM_VERBS = {"suggests", "recommends", "states", "argues", "claims", "notes",
 
 
 def _capitalized(tokens) -> list[str]:
-    """The leading run of tokens that start with a capital letter."""
-    return list(takewhile(lambda token: token[0].isupper(), tokens))
+    """The leading run of capitalized tokens, without possessive endings."""
+    return [
+        token.removesuffix("'s").removesuffix("\u2019s")
+        for token in takewhile(lambda token: token[0].isupper(), tokens)
+    ]
+
+
+def _is_acronym(word: str) -> bool:
+    """NIST, RFC or CUDA: an organisation or standard, not part of a name."""
+    return len(word) > 1 and word.isupper() and not word.endswith(".")
 
 
 def _credited_names(text: str) -> list[str]:
@@ -260,13 +286,17 @@ def _credited_names(text: str) -> list[str]:
     credited = []
     for i, token in enumerate(tokens):
         if token.lower() == "according" and tokens[i + 1:i + 2] == ["to"]:
-            credited.append((_capitalized(islice(tokens, i + 2, None)), 1))
+            words = _capitalized(islice(tokens, i + 2, None))
+            if not (words and _is_acronym(words[0])):
+                credited.append((words, 1))
         elif token in _CLAIM_VERBS:
             before = (tokens[j] for j in range(i - 1, -1, -1))
             credited.append((_capitalized(before)[::-1], 2))
     names = []
     for words, minimum in credited:
-        while words and (words[0] in _OPENERS or words[0] in _HONORIFICS):
+        while words and (
+            words[0] in _OPENERS or words[0] in _HONORIFICS or _is_acronym(words[0])
+        ):
             words = words[1:]
         if len(words) >= minimum:
             names.append(" ".join(words))

@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
+import requests
 import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -185,6 +186,38 @@ def test_a_name_that_does_not_resolve_is_not_fetched():
         with pytest.raises(url_guard.BlockedURL):
             url_guard.safe_get("http://no-such-host.example/")
     get.assert_not_called()
+
+
+def _redirecting_transport(location: str, seen: list):
+    """An adapter send that answers the first request with a redirect to *location*."""
+    def send(_adapter, request, **_kwargs):
+        seen.append(request.url)
+        response = requests.Response()
+        response.status_code = 302 if len(seen) == 1 else 200
+        response.headers["location"] = location
+        response.url, response.request = request.url, request
+        response._content, response._content_consumed = b"", True
+        return response
+    return send
+
+
+@pytest.mark.parametrize("location", ["http://[", "/caf\udcff", "/\xe9"])
+def test_an_unusable_redirect_is_refused_not_crashed_on(location):
+    with patch.object(url_guard, "_resolve", side_effect=_public), \
+         patch.object(requests.adapters.HTTPAdapter, "send", _redirecting_transport(location, [])):
+        with pytest.raises(url_guard.BlockedURL):
+            url_guard.safe_get("http://example.com/")
+
+
+def test_a_redirect_with_non_ascii_characters_is_followed_as_sent():
+    seen: list = []
+    # http.client hands header bytes over as latin-1; sites send UTF-8.
+    location = "/caf\u00e9".encode("utf-8").decode("latin-1")
+    with patch.object(url_guard, "_resolve", side_effect=_public), \
+         patch.object(requests.adapters.HTTPAdapter, "send", _redirecting_transport(location, seen)):
+        url_guard.safe_get("http://example.com/")
+
+    assert seen == ["http://example.com/", "http://example.com/caf%C3%A9"]
 
 
 async def _get_from(address: str) -> int:

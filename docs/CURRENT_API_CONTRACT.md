@@ -403,8 +403,9 @@ Implemented in: [forge/api/routes/proxy.py](../forge/api/routes/proxy.py)
 
 Important behavior:
 
-- Returns `400` if the body is not an object or `messages` is not a list of objects.
+- Returns `400` if the body is not an object, or `messages` is not a list of objects whose `role`, when present, is a string.
 - Extracts the last user message as the query. With guardrails on, it must contain text, or the request returns `400`.
+- With guardrails on, returns `400` for content that is not a string or a list of `text`, `refusal` and `image_url` parts.
 - With guardrails on, masks personal data in user, assistant and tool messages, then runs the input check.
 - Retrieves layered context and injects it as a system message after existing system messages.
 - Calls NIM.

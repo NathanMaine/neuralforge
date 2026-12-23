@@ -3,6 +3,7 @@
 Tests scheduler lifecycle, discovery worker, and scrape worker.
 All external dependencies (Qdrant, NIM, blog scraper) are mocked.
 """
+import httpx
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -160,14 +161,16 @@ class TestDiscoveryWorker:
             result = await run_discovery()
         assert result["pairs_checked"] == 0
 
-    @pytest.mark.parametrize("collection, errors", [(None, 1), ({"status": "missing"}, 0)])
+    @pytest.mark.parametrize("scroll, errors", [
+        ({"side_effect": httpx.ReadTimeout("slow")}, 1),
+        ({"side_effect": httpx.ConnectError("refused")}, 1),
+        ({"return_value": httpx.Response(404, request=httpx.Request("POST", "http://q"))}, 0),
+    ])
     @pytest.mark.asyncio
-    async def test_an_unreachable_database_is_an_error_and_an_empty_one_is_not(
-        self, graph, collection, errors,
+    async def test_a_failed_name_scan_is_an_error_and_a_new_collection_is_not(
+        self, graph, scroll, errors,
     ):
-        with _experts(), patch(
-            "forge.workers.discovery_worker.get_collection_info", return_value=collection,
-        ):
+        with patch("forge.core.qdrant_client._post", **scroll):
             result = await run_discovery()
         assert result["errors"] == errors
 

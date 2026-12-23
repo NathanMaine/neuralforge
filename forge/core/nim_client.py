@@ -50,7 +50,8 @@ async def chat_completion(
         log.error("NIM request timed out: %s", url)
         return None
     except httpx.HTTPStatusError as exc:
-        log.error("NIM HTTP %s: %s", exc.response.status_code, exc.response.text)
+        # The body can quote the request, so it is not logged.
+        log.error("NIM HTTP %s", exc.response.status_code)
         return None
     except httpx.ConnectError:
         log.error("NIM connection refused: %s", url)

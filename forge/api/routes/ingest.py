@@ -295,8 +295,8 @@ async def auto_capture(req: AutoCaptureRequest):
         ingested = await ingest_chunks(
             chunks=chunks,
             creator=req.creator,
-            title=req.title or "Auto-captured conversation",
-            source=req.source,
+            title=scrub_pii(req.title or "Auto-captured conversation")[0],
+            source=scrub_pii(req.source)[0],
             source_type="auto-capture",
         )
     _require_stored(len(chunks), ingested)

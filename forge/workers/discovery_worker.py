@@ -9,7 +9,8 @@ import logging
 import random
 
 from forge.config import DISCOVERY_PAIRS_PER_RUN
-from forge.core.qdrant_client import get_all_expert_names, get_collection_info
+from forge.core.errors import BackendUnavailable
+from forge.core.qdrant_client import get_all_expert_names
 from forge.core.sync import DataSync
 from forge.graph.discovery import discover_pair, create_edge_from_discovery
 from forge.graph.engine import GraphEngine
@@ -47,11 +48,12 @@ async def run_discovery() -> dict:
     if engine is None:
         return summary
 
-    experts = await asyncio.to_thread(get_all_expert_names)
-    # No names can mean an empty knowledge base or a database that is down.
-    if not experts and await asyncio.to_thread(get_collection_info) is None:
+    try:
+        experts = await asyncio.to_thread(get_all_expert_names, strict=True)
+    except BackendUnavailable:
         logger.error("Discovery could not read the vector database")
         summary["errors"] += 1
+        return summary
     linked = _linked_pairs(engine)
     pairs = [p for p in itertools.combinations(experts, 2) if frozenset(p) not in linked]
     # A random sample, so later runs reach pairs that earlier ones did not.
