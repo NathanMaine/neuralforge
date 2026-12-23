@@ -47,22 +47,38 @@ def get_guardrails_engine() -> GuardrailsEngine | None:
     return guardrails_engine
 
 
-_URL_QUERY = re.compile(r"(https?://[^\s?#]+\?)[^\s#]+")
+# A URL's password and any query string, where a private feed carries its token.
+# Neither pattern may look for "http://" first: that takes quadratic time on a
+# long value, which anyone who names a source or serves a sitemap controls.
+_URL_USERINFO = re.compile(r"(?<=://)[^/\s?#]*@")
+_QUERY = re.compile(r"\?[^\s#]+")
+# Everything that can end or erase a line, except the newline and the tab.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def _escape(match: re.Match) -> str:
+    return match.group().encode("unicode_escape").decode()
 
 
 class _SafeFormatter(logging.Formatter):
-    """Keeps each message on one line and URL queries out of the log.
+    """Keeps secrets out of the log and stops outside text forging lines.
 
-    Names, titles and URLs come from outside: a newline in one would forge a
-    log line, and a private feed carries its token in the query string.
+    Names, titles, URLs and error messages can all come from outside. A message
+    stays on one line, and traceback lines are indented so none can pass for a
+    log entry.
     """
 
     def formatMessage(self, record: logging.LogRecord) -> str:
-        record.message = record.message.replace("\r", "\\r").replace("\n", "\\n")
+        record.message = _CONTROL.sub(_escape, record.message.replace("\n", "\\n"))
         return super().formatMessage(record)
 
+    def formatException(self, exc_info) -> str:
+        text = _CONTROL.sub(_escape, super().formatException(exc_info))
+        return "    " + text.replace("\n", "\n    ")
+
     def format(self, record: logging.LogRecord) -> str:
-        return _URL_QUERY.sub(r"\1<redacted>", super().format(record))
+        text = _URL_USERINFO.sub("<redacted>@", super().format(record))
+        return _QUERY.sub("?<redacted>", text)
 
 
 def _show_own_log_messages() -> None:
