@@ -106,6 +106,13 @@ curl -f http://localhost:8001/v2/health/ready
 
 # Check Qdrant
 curl http://localhost:6333/healthz
+
+# Check the whole path at once: store, search, chat, guardrail and graph.
+# It leaves a short test document and three graph nodes behind.
+docker compose exec neuralforge python scripts/smoke_test.py
+
+# On a GPU host, compare the cuGraph answers with networkx
+docker compose exec neuralforge python scripts/gpu_check.py
 ```
 
 ---
@@ -198,6 +205,16 @@ delete that stack's data.
 ### Low VRAM
 - Reduce NIM shm_size in `docker-compose.yml`
 - Use a smaller NIM model (set both `NIM_IMAGE` and `NIM_MODEL` in `.env`)
+
+### A port is already in use
+- Set `NEURALFORGE_PORT`, `NIM_PORT`, `TRITON_HTTP_PORT`, `QDRANT_HTTP_PORT` or their
+  neighbours in `.env` (see `.env.example`), and use the new port in the commands above
+
+### A GPU too new for the default images
+- Set `RAPIDS_IMAGE` to a newer RAPIDS base image and run `docker compose build neuralforge`
+- If Triton cannot load the embedding model on the GPU, run it on the CPU:
+  `python scripts/download_model.py --cpu --repo triton/.local-models`, set
+  `TRITON_MODEL_REPO=./triton/.local-models`, then `docker compose up -d triton-embed`
 
 ---
 
