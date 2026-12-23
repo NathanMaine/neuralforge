@@ -16,6 +16,7 @@ from typing import Optional
 from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from forge import config
 from forge.core import nim_client
 from forge.core.errors import BackendUnavailable
 from forge.config import NIM_MODEL
@@ -95,7 +96,7 @@ async def chat_completions(
     user_query = ""
     for msg in reversed(messages):
         if msg.get("role") == "user":
-            user_query = msg.get("content", "")
+            user_query = _text_of(msg.get("content", ""))
             break
 
     if not user_query:
@@ -114,12 +115,18 @@ async def chat_completions(
     guardrails = get_guardrails_engine()
     input_check = {"allowed": True, "reason": None, "scrubbed_query": user_query}
 
-    if guardrails and guardrails.enabled:
-        input_check = await guardrails.check_input(user_query)
+    guarded = bool(guardrails and guardrails.enabled)
+    if guarded:
+        try:
+            input_check = await guardrails.check_input(user_query)
+        except BackendUnavailable as exc:
+            return _guardrails_error_response(exc)
         if not input_check["allowed"]:
             return _blocked_response(input_check.get("reason", "Input blocked by guardrails"))
 
     effective_query = input_check["scrubbed_query"]
+    if effective_query != user_query:
+        messages = _replace_last_user(messages, effective_query)
 
     # --- Retrieve context ---
     context_text = ""
@@ -136,7 +143,9 @@ async def chat_completions(
             vec = await embeddings.get_embedding(q)
             if vec is None:
                 raise BackendUnavailable("embedding service")
-            return qdrant_client.search_vectors(vec, limit=limit, expert=expert)
+            hits = qdrant_client.search_vectors(vec, limit=limit, expert=expert)
+            # Retrieval filter: weak matches would only mislead the model.
+            return [h for h in hits if h.get("score", 0.0) >= config.RETRIEVAL_MIN_SCORE]
 
         ctx = await get_context(
             query=effective_query,
@@ -171,7 +180,8 @@ async def chat_completions(
         augmented_messages.insert(insert_idx, context_msg)
 
     # --- Generate ---
-    if stream:
+    # An output rail needs the whole answer, so guarded streams are buffered.
+    if stream and not guarded:
         response = await _stream_response(augmented_messages, max_tokens, temperature)
         if retrieval_error:
             response.headers["X-NeuralForge-Retrieval"] = "unavailable"
@@ -190,8 +200,11 @@ async def chat_completions(
     except (KeyError, IndexError, TypeError):
         pass
 
-    if guardrails and guardrails.enabled and response_text:
-        output_check = await guardrails.check_output(effective_query, response_text)
+    if guarded and response_text:
+        try:
+            output_check = await guardrails.check_output(effective_query, response_text)
+        except BackendUnavailable as exc:
+            return _guardrails_error_response(exc)
         if not output_check["allowed"]:
             return _blocked_response("Output blocked by guardrails")
         # Use the potentially modified response
@@ -210,6 +223,11 @@ async def chat_completions(
         # Add as a custom field in the response
         result["neuralforge_provenance"] = provenance
 
+    if stream:
+        response = _buffered_stream(result)
+        if retrieval_error:
+            response.headers["X-NeuralForge-Retrieval"] = "unavailable"
+        return response
     return JSONResponse(content=result)
 
 
@@ -251,6 +269,52 @@ async def _stream_response(messages: list[dict], max_tokens: int, temperature: f
         _generate(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
+    )
+
+
+def _buffered_stream(result: dict) -> StreamingResponse:
+    """Send an already checked completion in the streaming format."""
+    choices = [
+        {
+            "index": choice.get("index", 0),
+            "delta": choice.get("message", {}),
+            "finish_reason": choice.get("finish_reason"),
+        }
+        for choice in result.get("choices", [])
+    ]
+    chunk = {**result, "object": "chat.completion.chunk", "choices": choices}
+    return StreamingResponse(
+        iter([f"data: {json.dumps(chunk)}\n\n", "data: [DONE]\n\n"]),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+def _text_of(content) -> str:
+    """Plain text of a message's content, including the list-of-parts form."""
+    if isinstance(content, list):
+        return " ".join(
+            part.get("text", "") for part in content if isinstance(part, dict)
+        ).strip()
+    return content or ""
+
+
+def _replace_last_user(messages: list[dict], text: str) -> list[dict]:
+    """Copy *messages* with the last user message's content set to *text*."""
+    updated = list(messages)
+    for i in range(len(updated) - 1, -1, -1):
+        if updated[i].get("role") == "user":
+            updated[i] = {**updated[i], "content": text}
+            break
+    return updated
+
+
+def _guardrails_error_response(exc: Exception):
+    """Return 503 when the rails cannot run; never skip them."""
+    return JSONResponse(
+        status_code=503,
+        content={"error": {"message": str(exc), "type": "server_error",
+                           "code": "guardrails_unavailable"}},
     )
 
 

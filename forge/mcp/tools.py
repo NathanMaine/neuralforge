@@ -8,6 +8,7 @@ import json
 import logging
 from typing import Optional
 
+from forge import config
 from forge.core.errors import BackendUnavailable
 
 logger = logging.getLogger(__name__)
@@ -76,7 +77,8 @@ async def get_context(
         vec = await embeddings.get_embedding(q)
         if vec is None:
             raise BackendUnavailable("embedding service")
-        return qdrant_client.search_vectors(vec, limit=limit, expert=expert)
+        hits = qdrant_client.search_vectors(vec, limit=limit, expert=expert)
+        return [h for h in hits if h.get("score", 0.0) >= config.RETRIEVAL_MIN_SCORE]
 
     try:
         ctx = await _get_context(

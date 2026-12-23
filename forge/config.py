@@ -28,6 +28,11 @@ GRAPH_RELOAD_INTERVAL = int(os.environ.get("GRAPH_RELOAD_INTERVAL", "300"))
 GUARDRAILS_CONFIG_DIR = os.environ.get("GUARDRAILS_CONFIG_DIR", "forge/guardrails/config")
 GUARDRAILS_ENABLED = os.environ.get("GUARDRAILS_ENABLED", "true").lower() == "true"
 
+# Set to restrict questions to one subject, e.g. "cybersecurity compliance".
+GUARDRAILS_TOPIC = os.environ.get("GUARDRAILS_TOPIC", "").strip()
+# Passages scoring below this cosine similarity are not given to the model.
+RETRIEVAL_MIN_SCORE = float(os.environ.get("RETRIEVAL_MIN_SCORE", "0.45"))
+
 # Data
 DATA_DIR = os.environ.get("DATA_DIR", "data")
 LOG_DIR = os.environ.get("LOG_DIR", "data/logs")

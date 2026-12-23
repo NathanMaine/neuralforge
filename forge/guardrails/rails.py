@@ -1,17 +1,23 @@
 """NeMo Guardrails integration -- library mode.
 
-Provides input/output/retrieval rails for the NeuralForge pipeline,
-with graceful degradation when nemoguardrails is not installed.
+Input rails mask personal data and ask the model to judge instruction
+overrides (and, with ``GUARDRAILS_TOPIC`` set, off-topic questions).  The
+output rail cautions about experts the knowledge graph does not contain.
+Without *nemoguardrails* installed the engine is disabled.  Once enabled, a
+rail that cannot run fails the request rather than letting it through.
 """
 import logging
 
 import forge.config as config
+from forge.core.errors import BackendUnavailable
+from forge.guardrails import actions
 
 logger = logging.getLogger(__name__)
 
 # NeMo Guardrails may not be installed in dev/test environments
 try:
     from nemoguardrails import RailsConfig, LLMRails  # type: ignore[import-untyped]
+    from nemoguardrails.rails.llm.options import RailStatus, RailType
 
     HAS_GUARDRAILS = True
 except ImportError:
@@ -24,6 +30,7 @@ class GuardrailsEngine:
 
     When *nemoguardrails* is not installed the engine is disabled and all
     checks return ``allowed=True`` with the original content unchanged.
+    A broken configuration raises at startup.
 
     Args:
         config_dir: Path to the NeMo Guardrails config directory.
@@ -36,43 +43,55 @@ class GuardrailsEngine:
         self._config_dir = config_dir or config.GUARDRAILS_CONFIG_DIR
 
         if self.enabled:
-            try:
-                rails_config = RailsConfig.from_path(self._config_dir)
-                self._rails = LLMRails(rails_config)
-            except Exception as exc:
-                logger.error("Guardrails init failed: %s", exc)
-                self.enabled = False
+            rails_config = RailsConfig.from_path(self._config_dir)
+            judge = rails_config.models[0]
+            judge.model = config.NIM_MODEL
+            judge.parameters = {"base_url": f"{config.NIM_URL}/v1", "api_key": "not-needed"}
+            self._rails = LLMRails(rails_config)
+            self._rails.register_action(actions.mask_pii, "mask_pii")
+            self._rails.register_action(actions.find_unknown_experts, "find_unknown_experts")
+            self._rails.register_action(
+                actions.append_attribution_warning, "append_attribution_warning"
+            )
+            self._rails.register_prompt_context("topic", config.GUARDRAILS_TOPIC)
+
+    async def _check(self, messages: list[dict], rail_type):
+        try:
+            return await self._rails.check_async(messages, rail_types=[rail_type])
+        except Exception as exc:
+            logger.error("%s rails could not run: %s", rail_type.value, exc)
+            raise BackendUnavailable("guardrails") from exc
 
     # ------------------------------------------------------------------
     # Input rails
     # ------------------------------------------------------------------
 
     async def check_input(self, query: str) -> dict:
-        """Run input rails (PII scrub, jailbreak detection, topic check).
+        """Mask personal data and judge the query.
 
         Returns
         -------
         dict
             ``{allowed: bool, reason: str | None, scrubbed_query: str}``
+
+        Raises
+        ------
+        BackendUnavailable
+            If the rails cannot run.
         """
         if not self.enabled or self._rails is None:
             return {"allowed": True, "reason": None, "scrubbed_query": query}
 
-        try:
-            result = await self._rails.generate_async(
-                messages=[{"role": "user", "content": query}]
-            )
-            blocked = result.get("blocked", False)
-            reason = result.get("reason") if blocked else None
-            scrubbed = result.get("content", query) if not blocked else query
+        result = await self._check([{"role": "user", "content": query}], RailType.INPUT)
+        if result.status == RailStatus.BLOCKED:
+            actions.log_rail_decision_sync("input", False, str(result.rail))
             return {
-                "allowed": not blocked,
-                "reason": reason,
-                "scrubbed_query": scrubbed,
+                "allowed": False,
+                "reason": f"Blocked by the '{result.rail}' rail",
+                "scrubbed_query": query,
             }
-        except Exception as exc:
-            logger.error("Input rail check failed: %s", exc)
-            return {"allowed": True, "reason": None, "scrubbed_query": query}
+        scrubbed = result.content if result.status == RailStatus.MODIFIED else query
+        return {"allowed": True, "reason": None, "scrubbed_query": scrubbed}
 
     # ------------------------------------------------------------------
     # Output rails
@@ -81,33 +100,31 @@ class GuardrailsEngine:
     async def check_output(
         self, query: str, response: str, context: dict | None = None
     ) -> dict:
-        """Run output rails (hallucination, attribution, provenance).
+        """Check the model's answer before it is returned.
 
         Returns
         -------
         dict
             ``{allowed: bool, response: str, provenance: dict}``
+
+        Raises
+        ------
+        BackendUnavailable
+            If the rails cannot run.
         """
         if not self.enabled or self._rails is None:
             return {"allowed": True, "response": response, "provenance": {}}
 
-        try:
-            messages = [
-                {"role": "user", "content": query},
-                {"role": "assistant", "content": response},
-            ]
-            result = await self._rails.generate_async(messages=messages)
-            blocked = result.get("blocked", False)
-            final_response = result.get("content", response) if not blocked else response
-            provenance = result.get("provenance", {})
-            return {
-                "allowed": not blocked,
-                "response": final_response,
-                "provenance": provenance,
-            }
-        except Exception as exc:
-            logger.error("Output rail check failed: %s", exc)
-            return {"allowed": True, "response": response, "provenance": {}}
+        messages = [
+            {"role": "user", "content": query},
+            {"role": "assistant", "content": response},
+        ]
+        result = await self._check(messages, RailType.OUTPUT)
+        if result.status == RailStatus.BLOCKED:
+            actions.log_rail_decision_sync("output", False, str(result.rail))
+            return {"allowed": False, "response": response, "provenance": {}}
+        final = result.content if result.status == RailStatus.MODIFIED else response
+        return {"allowed": True, "response": final, "provenance": {}}
 
     # ------------------------------------------------------------------
     # Full guarded pipeline

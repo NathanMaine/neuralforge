@@ -8,7 +8,14 @@ import logging
 import re
 from datetime import datetime, timezone
 
+from forge.ingest.pii_scrubber import scrub_pii
+
 logger = logging.getLogger(__name__)
+
+_OPENERS = {
+    "A", "An", "The", "This", "That", "These", "Those", "It", "Our", "Your", "His",
+    "Her", "Their", "Each", "Some", "Most", "However", "Also", "Context", "Source",
+}
 
 # PII patterns (re-used from forge.ingest.pii_scrubber for consistency)
 _PII_PATTERNS: dict[str, re.Pattern] = {
@@ -175,6 +182,72 @@ async def self_correction(
             logger.warning("Self-correction attempt %d/%d failed: %s", attempt, max_retries, exc)
 
     return corrected
+
+
+def log_rail_decision_sync(rail_name: str, decision: bool, reason: str) -> None:
+    """Audit line for a rail decision. The query text is left out on purpose."""
+    status = "ALLOWED" if decision else "BLOCKED"
+    # Refusals log as warnings so they appear without extra logging setup.
+    level = logging.INFO if decision else logging.WARNING
+    logger.log(level, "[RAIL_AUDIT] rail=%s | status=%s | reason=%s", rail_name, status, reason)
+
+
+async def mask_pii(text: str) -> str:
+    """Input rail: replace personal data before the model sees it."""
+    return scrub_pii(text)[0]
+
+
+async def find_unknown_experts(text: str) -> bool:
+    """Output rail: does *text* credit someone the knowledge graph lacks?"""
+    from forge.api.main import get_graph_engine
+
+    engine = get_graph_engine()
+    if engine is None:
+        return False
+    known = [node.name.lower().split() for node in engine.get_all_experts()]
+    return any(not _is_known(name, known) for name in _credited_names(text))
+
+
+async def append_attribution_warning(text: str) -> str:
+    """Output rail: keep the answer and say that a credit is unverified."""
+    log_rail_decision_sync("output_attribution", False, "unknown expert credited")
+    return (
+        f"{text}\n\n[NeuralForge could not verify every expert credited above "
+        "against its knowledge base.]"
+    )
+
+
+def _credited_names(text: str) -> list[str]:
+    """Names the text attributes a claim to.
+
+    The "<Name> argues" form needs two capitalized words, so that ordinary
+    sentence openers are not mistaken for people.
+    """
+    name = r"[A-Z][a-z]+(?: [A-Z][a-z]+)*"
+    credited = [(m, 1) for m in re.findall(rf"[Aa]ccording to ({name})", text)]
+    credited += [
+        (m, 2) for m in re.findall(
+            rf"({name})\s+(?:suggests|recommends|states|argues|claims|notes|explains)\b", text
+        )
+    ]
+    names = []
+    for candidate, minimum in credited:
+        words = candidate.split()
+        while words and words[0] in _OPENERS:
+            words = words[1:]
+        if len(words) >= minimum:
+            names.append(" ".join(words))
+    return names
+
+
+def _is_known(name: str, known: list[list[str]]) -> bool:
+    """True if *name* is a run of words from an expert's name."""
+    words = name.lower().split()
+    return any(
+        words == full[i:i + len(words)]
+        for full in known
+        for i in range(len(full) - len(words) + 1)
+    )
 
 
 async def log_rail_decision(
