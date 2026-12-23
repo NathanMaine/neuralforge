@@ -181,22 +181,20 @@ class TestKeywordExtraction:
 
 
 class TestSearchEmbeddingFailure:
-    def test_search_with_embedding_failure_returns_empty_results(self, client):
-        """When embedding returns None, search results should be empty."""
+    def test_search_with_embedding_failure_is_503(self, client):
+        """A failed embedding is an outage, not an empty result."""
         with patch("forge.layers.engine.get_context", new_callable=AsyncMock, return_value=_mock_context()), \
              patch("forge.core.embeddings.get_embedding", new_callable=AsyncMock, return_value=None), \
              patch("forge.core.qdrant_client.search_vectors", return_value=[]):
             resp = client.get("/api/search?q=machine+learning")
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["results"] == []
+        assert resp.status_code == 503
 
-    def test_search_bm25_skipped_when_embedding_fails(self, client):
-        """BM25 scoring is skipped gracefully when embedding returns None."""
+    def test_search_bm25_path_also_reports_embedding_failure(self, client):
+        """The keyword-boost path reports the outage too."""
         with patch("forge.layers.engine.get_context", new_callable=AsyncMock, return_value=_mock_context()), \
              patch("forge.core.embeddings.get_embedding", new_callable=AsyncMock, return_value=None):
             resp = client.get("/api/search?q=deep+learning+neural+networks")
-        assert resp.status_code == 200
+        assert resp.status_code == 503
 
 
 class TestSearchBM25ImportFailure:

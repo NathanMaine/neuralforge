@@ -413,42 +413,38 @@ class TestStreamCompletion:
         assert len(results) == 1
 
     @pytest.mark.asyncio
-    async def test_stream_timeout_yields_nothing(self):
-        """Timeout during streaming yields nothing (no exception raised)."""
+    async def test_stream_timeout_raises(self):
+        """Timeout during streaming is reported to the caller."""
         mock_client = AsyncMock()
         mock_client.stream = MagicMock(side_effect=httpx.TimeoutException("timed out"))
         mock_client.__aenter__ = AsyncMock(return_value=mock_client)
         mock_client.__aexit__ = AsyncMock(return_value=False)
 
         with patch("httpx.AsyncClient", return_value=mock_client):
-            results = []
-            async for chunk in nim_client.stream_completion(
-                [{"role": "user", "content": "Hi"}]
-            ):
-                results.append(chunk)
-
-        assert results == []
+            with pytest.raises(nim_client.NIMStreamError):
+                async for _ in nim_client.stream_completion(
+                    [{"role": "user", "content": "Hi"}]
+                ):
+                    pass
 
     @pytest.mark.asyncio
     async def test_stream_connection_error(self):
-        """Connection error during streaming yields nothing."""
+        """Connection error during streaming is reported to the caller."""
         mock_client = AsyncMock()
         mock_client.stream = MagicMock(side_effect=httpx.ConnectError("refused"))
         mock_client.__aenter__ = AsyncMock(return_value=mock_client)
         mock_client.__aexit__ = AsyncMock(return_value=False)
 
         with patch("httpx.AsyncClient", return_value=mock_client):
-            results = []
-            async for chunk in nim_client.stream_completion(
-                [{"role": "user", "content": "Hi"}]
-            ):
-                results.append(chunk)
-
-        assert results == []
+            with pytest.raises(nim_client.NIMStreamError):
+                async for _ in nim_client.stream_completion(
+                    [{"role": "user", "content": "Hi"}]
+                ):
+                    pass
 
     @pytest.mark.asyncio
     async def test_stream_http_500(self):
-        """HTTP 500 during streaming yields nothing."""
+        """HTTP 500 during streaming is reported to the caller."""
         mock_resp = MagicMock()
         err_resp = MagicMock(spec=httpx.Response)
         err_resp.status_code = 500
@@ -465,13 +461,11 @@ class TestStreamCompletion:
         mock_client.__aexit__ = AsyncMock(return_value=False)
 
         with patch("httpx.AsyncClient", return_value=mock_client):
-            results = []
-            async for chunk in nim_client.stream_completion(
-                [{"role": "user", "content": "Hi"}]
-            ):
-                results.append(chunk)
-
-        assert results == []
+            with pytest.raises(nim_client.NIMStreamError):
+                async for _ in nim_client.stream_completion(
+                    [{"role": "user", "content": "Hi"}]
+                ):
+                    pass
 
     @pytest.mark.asyncio
     async def test_stream_malformed_sse_chunk_skipped(self):

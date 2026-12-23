@@ -9,6 +9,7 @@ from typing import Optional
 import httpx
 
 from forge.config import QDRANT_URL, QDRANT_COLLECTION
+from forge.core.errors import BackendUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,9 @@ def get_collection_info() -> Optional[dict]:
         logger.warning("Timeout fetching collection info from Qdrant")
         return None
     except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            # Reachable, nothing ingested yet.
+            return {"status": "missing"}
         logger.warning("Qdrant returned %s for collection info", exc.response.status_code)
         return None
     except Exception:
@@ -88,8 +92,8 @@ def get_status() -> str:
     """Return collection health as ``'green'``, ``'yellow'``, or ``'red'``.
 
     * ``green``  -- collection exists and is in status ``'green'``
-    * ``yellow`` -- collection exists but status is not ``'green'``
-    * ``red``    -- collection unreachable or missing
+    * ``yellow`` -- not yet created, or status is not ``'green'``
+    * ``red``    -- unreachable or returning errors
     """
     info = get_collection_info()
     if info is None:
@@ -210,7 +214,12 @@ def search_vectors(
     -------
     list[dict]
         Each dict has keys: ``score``, ``expert``, ``title``, ``text``,
-        ``source``, ``chunk_index``.  Empty list on error.
+        ``source``, ``chunk_index``.  Empty list when nothing matches.
+
+    Raises
+    ------
+    BackendUnavailable
+        If Qdrant cannot be reached or returns an error other than 404.
     """
     must: list[dict] = list(must_filters) if must_filters else []
     should: list[dict] = list(should_filters) if should_filters else []
@@ -252,15 +261,17 @@ def search_vectors(
                 "chunk_index": p.get("chunk_index", 0),
             })
         return results
-    except httpx.TimeoutException:
+    except httpx.TimeoutException as exc:
         logger.warning("Timeout during vector search")
-        return []
+        raise BackendUnavailable("vector database") from exc
     except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            return []
         logger.warning("Qdrant returned %s during vector search", exc.response.status_code)
-        return []
-    except Exception:
+        raise BackendUnavailable("vector database") from exc
+    except Exception as exc:
         logger.exception("Unexpected error during vector search")
-        return []
+        raise BackendUnavailable("vector database") from exc
 
 
 def _create_collection(vector_size: int) -> bool:

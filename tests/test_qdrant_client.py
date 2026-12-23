@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from forge.core import qdrant_client
+from forge.core.errors import BackendUnavailable
 from forge.core.qdrant_client import (
     get_collection_info,
     get_total_chunks,
@@ -375,14 +376,16 @@ class TestSearchVectors:
         assert search_vectors(self._VECTOR) == []
 
     @patch("forge.core.qdrant_client._post")
-    def test_timeout_returns_empty(self, mock_post):
+    def test_timeout_raises(self, mock_post):
         mock_post.side_effect = httpx.TimeoutException("timed out")
-        assert search_vectors(self._VECTOR) == []
+        with pytest.raises(BackendUnavailable):
+            search_vectors(self._VECTOR)
 
     @patch("forge.core.qdrant_client._post")
-    def test_http_error_returns_empty(self, mock_post):
+    def test_http_error_raises(self, mock_post):
         mock_post.return_value = _mock_response({}, status_code=500)
-        assert search_vectors(self._VECTOR) == []
+        with pytest.raises(BackendUnavailable):
+            search_vectors(self._VECTOR)
 
     @patch("forge.core.qdrant_client._post")
     def test_missing_payload_fields_default(self, mock_post):

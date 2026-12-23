@@ -17,6 +17,7 @@ from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from forge.core import nim_client
+from forge.core.errors import BackendUnavailable
 from forge.config import NIM_MODEL
 
 router = APIRouter(tags=["proxy"])
@@ -81,7 +82,7 @@ async def chat_completions(
     if bypass:
         # Direct passthrough to NIM
         if stream:
-            return await _stream_response(messages, max_tokens)
+            return await _stream_response(messages, max_tokens, temperature)
         result = await nim_client.chat_completion(
             messages, max_tokens=max_tokens, temperature=temperature
         )
@@ -100,7 +101,7 @@ async def chat_completions(
     if not user_query:
         # No user message -- just forward
         if stream:
-            return await _stream_response(messages, max_tokens)
+            return await _stream_response(messages, max_tokens, temperature)
         result = await nim_client.chat_completion(
             messages, max_tokens=max_tokens, temperature=temperature
         )
@@ -123,6 +124,7 @@ async def chat_completions(
     # --- Retrieve context ---
     context_text = ""
     experts_referenced = []
+    retrieval_error = None
     try:
         from forge.api.main import get_graph_engine
         from forge.core import embeddings, qdrant_client
@@ -133,7 +135,7 @@ async def chat_completions(
         async def _search_fn(q, limit=10, expert=None):
             vec = await embeddings.get_embedding(q)
             if vec is None:
-                return []
+                raise BackendUnavailable("embedding service")
             return qdrant_client.search_vectors(vec, limit=limit, expert=expert)
 
         ctx = await get_context(
@@ -144,7 +146,11 @@ async def chat_completions(
         )
         context_text = ctx.as_text()
         experts_referenced = ctx.experts_referenced
+    except BackendUnavailable as exc:
+        retrieval_error = str(exc)
+        logger.error("Answering without context: %s", exc)
     except Exception as exc:
+        retrieval_error = "context retrieval unavailable"
         logger.warning("Context retrieval failed (non-fatal): %s", exc)
 
     # --- Inject context into messages ---
@@ -166,7 +172,10 @@ async def chat_completions(
 
     # --- Generate ---
     if stream:
-        return await _stream_response(augmented_messages, max_tokens)
+        response = await _stream_response(augmented_messages, max_tokens, temperature)
+        if retrieval_error:
+            response.headers["X-NeuralForge-Retrieval"] = "unavailable"
+        return response
 
     result = await nim_client.chat_completion(
         augmented_messages, max_tokens=max_tokens, temperature=temperature
@@ -190,12 +199,14 @@ async def chat_completions(
             result["choices"][0]["message"]["content"] = output_check["response"]
 
     # --- Add provenance metadata ---
-    if experts_referenced:
+    if experts_referenced or retrieval_error:
         provenance = {
             "experts_referenced": experts_referenced,
             "context_injected": bool(context_text),
             "guardrails_applied": guardrails.enabled if guardrails else False,
         }
+        if retrieval_error:
+            provenance["retrieval_error"] = retrieval_error
         # Add as a custom field in the response
         result["neuralforge_provenance"] = provenance
 
@@ -206,17 +217,33 @@ async def chat_completions(
 # Helpers
 # -----------------------------------------------------------------------
 
-async def _stream_response(messages: list[dict], max_tokens: int):
-    """Stream SSE chunks from NIM."""
+async def _stream_response(messages: list[dict], max_tokens: int, temperature: float):
+    """Stream SSE chunks from NIM.
+
+    The first chunk is awaited before the response starts, so a backend that
+    fails outright still produces a real error status.
+    """
+    stream = nim_client.stream_completion(
+        messages, max_tokens=max_tokens, temperature=temperature
+    )
+    try:
+        first = await anext(stream)
+    except StopAsyncIteration:
+        return _nim_error_response()
+    except Exception as exc:
+        logger.error("Streaming failed before the first chunk: %s", exc)
+        return _nim_error_response()
+
     async def _generate():
         try:
-            async for chunk in nim_client.stream_completion(messages, max_tokens=max_tokens):
+            yield f"data: {json.dumps(first)}\n\n"
+            async for chunk in stream:
                 yield f"data: {json.dumps(chunk)}\n\n"
             yield "data: [DONE]\n\n"
         except Exception as exc:
             logger.error("Streaming error: %s", exc)
             error_chunk = {
-                "error": {"message": str(exc), "type": "server_error"},
+                "error": {"message": "NIM stream failed", "type": "server_error"},
             }
             yield f"data: {json.dumps(error_chunk)}\n\n"
 

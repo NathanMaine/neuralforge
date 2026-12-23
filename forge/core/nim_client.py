@@ -13,6 +13,10 @@ log = logging.getLogger(__name__)
 _TIMEOUT = httpx.Timeout(30.0, connect=10.0)
 
 
+class NIMStreamError(Exception):
+    """A streaming completion failed or ended before ``[DONE]``."""
+
+
 async def chat_completion(
     messages: list[dict],
     max_tokens: int = 1000,
@@ -114,18 +118,22 @@ async def classify_json(
 async def stream_completion(
     messages: list[dict],
     max_tokens: int = 1000,
+    temperature: float = 0.7,
 ):
     """Async generator -- yields SSE data lines from a streaming NIM response.
 
     Each yielded value is the parsed JSON dict from one ``data: ...`` SSE line.
     The final ``data: [DONE]`` sentinel is not yielded.
+
+    Raises :class:`NIMStreamError` if the request fails or the stream stops
+    before the sentinel.
     """
     url = f"{config.NIM_URL}/v1/chat/completions"
     payload = {
         "model": config.NIM_MODEL,
         "messages": messages,
         "max_tokens": max_tokens,
-        "temperature": 0.7,
+        "temperature": temperature,
         "stream": True,
     }
     try:
@@ -143,11 +151,17 @@ async def stream_completion(
                         yield json.loads(data_str)
                     except json.JSONDecodeError:
                         log.warning("Unparseable SSE chunk: %.120s", data_str)
-    except httpx.TimeoutException:
+    except httpx.TimeoutException as exc:
         log.error("NIM stream timed out: %s", url)
+        raise NIMStreamError("timed out") from exc
     except httpx.HTTPStatusError as exc:
-        log.error("NIM stream HTTP %s: %s", exc.response.status_code, exc.response.text)
-    except httpx.ConnectError:
+        log.error("NIM stream HTTP %s", exc.response.status_code)
+        raise NIMStreamError(f"HTTP {exc.response.status_code}") from exc
+    except httpx.ConnectError as exc:
         log.error("NIM stream connection refused: %s", url)
-    except Exception:
+        raise NIMStreamError("connection refused") from exc
+    except Exception as exc:
         log.exception("Unexpected NIM stream error")
+        raise NIMStreamError("unexpected error") from exc
+    log.error("NIM stream ended without [DONE]: %s", url)
+    raise NIMStreamError("stream ended early")

@@ -140,7 +140,7 @@ async def health_check():
     graph_edges = engine.edge_count() if engine else 0
 
     return {
-        "status": "healthy",
+        "status": "degraded" if qdrant_status == "red" else "healthy",
         "version": "1.0.0",
         "services": {
             "qdrant": qdrant_status,

@@ -382,7 +382,7 @@ class TestOutputGuardrailsModifiesResponse:
 
 class TestStreamingError:
     def test_streaming_error_yields_error_chunk(self, client):
-        """When streaming raises, the error should be returned as an SSE chunk."""
+        """When streaming raises before any output, the caller gets an error status."""
         async def erroring_stream(*args, **kwargs):
             raise RuntimeError("NIM connection failed")
             yield  # noqa: unreachable -- required to make this function a generator
@@ -396,6 +396,5 @@ class TestStreamingError:
                 },
                 headers={"X-NeuralForge-Bypass": "true"},
             )
-        assert resp.status_code == 200
-        content = resp.text
-        assert "error" in content
+        assert resp.status_code == 502
+        assert "error" in resp.text
