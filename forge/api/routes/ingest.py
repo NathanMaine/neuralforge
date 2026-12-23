@@ -1,4 +1,5 @@
 """Ingest API routes -- document upload, blog scraping, auto-capture."""
+import asyncio
 import logging
 import os
 import tempfile
@@ -92,7 +93,7 @@ async def upload_document(
 
     try:
         # Load document
-        doc = load_document(tmp_path)
+        doc = await asyncio.to_thread(load_document, tmp_path)
         doc_text = doc.get("text", "")
         doc_title = title or doc.get("title", file.filename or "untitled")
 

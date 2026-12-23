@@ -3,6 +3,7 @@
 Uses :func:`forge.core.embeddings.get_embeddings_batch` for efficient
 batched embedding instead of one-at-a-time calls.
 """
+import asyncio
 import json
 import logging
 import uuid
@@ -77,7 +78,7 @@ async def ingest_chunks(
         logger.warning("No valid embeddings produced for %d chunks", len(chunks))
         return 0
 
-    upserted = qdrant_client.upsert_points(points)
+    upserted = await asyncio.to_thread(qdrant_client.upsert_points, points)
     logger.info(
         "Upserted %d/%d chunks for %r (%s)",
         upserted, len(chunks), creator, title,

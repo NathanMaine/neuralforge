@@ -31,4 +31,6 @@ EXPOSE 8090
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
     CMD python -c "import httpx; httpx.get('http://localhost:8090/health').raise_for_status()" || exit 1
 
-CMD ["uvicorn", "forge.api.main:app", "--host", "0.0.0.0", "--port", "8090", "--workers", "4"]
+# One worker: the graph store and scheduler live in process memory, so extra
+# workers would overwrite each other's graph files and repeat every job.
+CMD ["uvicorn", "forge.api.main:app", "--host", "0.0.0.0", "--port", "8090", "--workers", "1"]

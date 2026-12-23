@@ -4,11 +4,11 @@ Discovers articles via sitemap, RSS, and link-crawl strategies,
 extracts clean text with trafilatura, scrubs PII, and ingests
 via the batch upserter (Triton).
 """
+import asyncio
 import json
 import logging
 import os
 import re
-import time
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urljoin, urlparse
@@ -413,8 +413,8 @@ async def scrape_blog(
     strategy = source.get("strategy", "auto")
     name = source.get("name", base_url)
 
-    # Discover
-    article_urls = discover_articles(base_url, strategy=strategy)
+    # Discover (blocking HTTP, so off the event loop)
+    article_urls = await asyncio.to_thread(discover_articles, base_url, strategy=strategy)
 
     discovered = len(article_urls)
     extracted = 0
@@ -424,10 +424,10 @@ async def scrape_blog(
 
     for url in article_urls[:max_articles]:
         # Polite delay
-        time.sleep(SCRAPE_REQUEST_DELAY)
+        await asyncio.sleep(SCRAPE_REQUEST_DELAY)
 
         # Extract
-        article = extract_article(url)
+        article = await asyncio.to_thread(extract_article, url)
         if article is None:
             skipped += 1
             continue

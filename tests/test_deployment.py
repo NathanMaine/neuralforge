@@ -30,3 +30,10 @@ def test_apt_runs_as_root_and_the_app_does_not():
     users_before = [ln for ln in instructions[:apt] if ln.startswith("USER ")]
     assert users_before and users_before[-1] == "USER root"
     assert [ln for ln in instructions if ln.startswith("USER ")][-1] == "USER rapids"
+
+
+def test_api_runs_a_single_worker_process():
+    # The graph store and scheduler live in process memory. Extra workers each
+    # hold a private copy, overwrite each other's files and repeat every job.
+    command = next(ln for ln in _dockerfile_instructions() if ln.startswith("CMD ["))
+    assert '"--workers", "1"' in command or "--workers" not in command

@@ -349,7 +349,7 @@ class TestScrapeBlog:
     @patch("forge.ingest.blog_scraper.ingest_chunks", new_callable=AsyncMock, return_value=3)
     @patch("forge.ingest.blog_scraper.extract_article")
     @patch("forge.ingest.blog_scraper.discover_articles")
-    @patch("forge.ingest.blog_scraper.time.sleep")
+    @patch("forge.ingest.blog_scraper.asyncio.sleep", new_callable=AsyncMock)
     async def test_full_pipeline(self, mock_sleep, mock_discover, mock_extract, mock_ingest):
         """Full pipeline discovers, extracts, and ingests."""
         mock_discover.return_value = ["https://a.com/blog/1"]
@@ -382,7 +382,7 @@ class TestScrapeBlog:
     @pytest.mark.asyncio
     @patch("forge.ingest.blog_scraper.extract_article", return_value=None)
     @patch("forge.ingest.blog_scraper.discover_articles", return_value=["https://a.com/1"])
-    @patch("forge.ingest.blog_scraper.time.sleep")
+    @patch("forge.ingest.blog_scraper.asyncio.sleep", new_callable=AsyncMock)
     async def test_extraction_failure_skipped(self, mock_sleep, mock_discover, mock_extract):
         """Failed extractions are counted as skipped."""
         source = {"url": "https://a.com", "name": "Test", "creator": "alice"}
@@ -395,7 +395,7 @@ class TestScrapeBlog:
     @patch("forge.ingest.blog_scraper.ingest_chunks", new_callable=AsyncMock, return_value=2)
     @patch("forge.ingest.blog_scraper.extract_article")
     @patch("forge.ingest.blog_scraper.discover_articles")
-    @patch("forge.ingest.blog_scraper.time.sleep")
+    @patch("forge.ingest.blog_scraper.asyncio.sleep", new_callable=AsyncMock)
     async def test_pii_scrubbing_applied(self, mock_sleep, mock_discover, mock_extract, mock_ingest):
         """PII is scrubbed before ingestion."""
         mock_discover.return_value = ["https://a.com/1"]
@@ -420,7 +420,7 @@ class TestScrapeBlog:
     @patch("forge.ingest.blog_scraper.ingest_chunks", new_callable=AsyncMock, return_value=2)
     @patch("forge.ingest.blog_scraper.extract_article")
     @patch("forge.ingest.blog_scraper.discover_articles")
-    @patch("forge.ingest.blog_scraper.time.sleep")
+    @patch("forge.ingest.blog_scraper.asyncio.sleep", new_callable=AsyncMock)
     async def test_dedup_by_content_hash(self, mock_sleep, mock_discover, mock_extract, mock_ingest):
         """Duplicate content is skipped via content hash."""
         same_text = "Identical article content. " * 20
