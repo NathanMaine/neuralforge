@@ -113,12 +113,13 @@ async def get_embeddings_batch(texts: list[str]) -> list[list[float] | None]:
         return results
 
     # Phase 3: merge results and update cache
-    _evict_oldest(need_space=len(embeddings))
     now = time.monotonic()
 
     for idx, vec in zip(miss_indices, embeddings):
         results[idx] = vec
         _cache[texts[idx]] = (vec, now)
+    # After inserting: one batch can be larger than the whole cache.
+    _evict_oldest(need_space=0)
 
     return results
 

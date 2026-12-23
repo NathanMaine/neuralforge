@@ -315,3 +315,18 @@ class TestCacheManagement:
         monkeypatch.setattr(embeddings, "EMBED_CACHE_TTL", 600)
         stats = embeddings.get_cache_stats()
         assert stats["ttl_seconds"] == 600
+
+
+@pytest.mark.asyncio
+async def test_one_large_batch_does_not_overfill_the_cache(monkeypatch):
+    async def vectors(texts):
+        return [[float(number)] for number in range(len(texts))]
+
+    monkeypatch.setattr(embeddings, "infer_embedding", vectors)
+    monkeypatch.setattr(embeddings, "EMBED_CACHE_MAX", 10)
+    monkeypatch.setattr(embeddings, "_cache", {})
+
+    result = await embeddings.get_embeddings_batch([f"chunk {n}" for n in range(25)])
+
+    assert result == [[float(n)] for n in range(25)]
+    assert len(embeddings._cache) == 10
