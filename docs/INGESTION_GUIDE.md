@@ -27,7 +27,7 @@ curl -X POST http://localhost:8090/api/ingest/blog \
 python examples/ingest_blog.py --url "https://timdettmers.com" --expert "Tim Dettmers" --max-articles 50
 ```
 
-Articles are discovered from the feed, the sitemap or links on the page (`strategy`, default `auto`). The call returns when the scrape has finished. Only public `http` and `https` addresses are fetched, and every redirect is checked again. `robots.txt` is read to find sitemaps; its crawl rules are not enforced, so check a site's terms before scraping it. `SCRAPE_REQUEST_DELAY` (default 1.5 seconds) and `SCRAPE_REQUEST_TIMEOUT` (default 15) control pacing.
+Articles are discovered from the feed, the sitemap or links on the page (`strategy`, default `auto`). The call returns when the scrape has finished. Only public `http` and `https` addresses are fetched, and every redirect is checked again. URLs with credentials, or with a host name that does not resolve, are refused. `robots.txt` is read to find sitemaps; its crawl rules are not enforced, so check a site's terms before scraping it. `SCRAPE_REQUEST_DELAY` (default 1.5 seconds) and `SCRAPE_REQUEST_TIMEOUT` (default 15) control pacing.
 
 To scrape a source daily at 2 AM, register it:
 

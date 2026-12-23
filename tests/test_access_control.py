@@ -1,6 +1,7 @@
 """Who may call the API, and which URLs the server will fetch for them."""
 import asyncio
 import base64
+import socket
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -11,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from forge import config
 from forge.api.middleware.access import AccessMiddleware
-from forge.ingest import blog_scraper
+from forge.ingest import blog_scraper, url_guard
 
 ROOT = Path(__file__).resolve().parent.parent
 KEY = "s3cret-key"
@@ -110,6 +111,7 @@ def test_compose_publishes_only_on_localhost_by_default():
     "http://127.0.0.1:6333/collections", "http://localhost/admin", "http://10.0.0.1/",
     "http://169.254.169.254/latest/meta-data/", "http://[::1]/", "http://[::ffff:127.0.0.1]/",
     "file:///etc/passwd",
+    "http://2130706433/", "http://127.1/", "http://0x7f000001/", "http://0/",
 ])
 def test_internal_urls_are_never_fetched(url):
     with patch.object(blog_scraper.requests, "get") as get:
@@ -139,3 +141,46 @@ def test_routes_reject_internal_urls(path, body):
 
     assert response.status_code == 400
     add.assert_not_called()
+
+
+@pytest.mark.parametrize("url", [
+    # What urllib reads as the host is not what requests connects to.
+    "http://127.0.0.1:6333\\@1.1.1.1/../../collections",
+    "http://169.254.169.254\\@1.1.1.1/latest/meta-data/",
+    "http://%31%32%37.0.0.1:6333/collections",
+    "http://%6cocalhost/admin",
+    "http://user:pw@127.0.0.1/",
+    "http://1.1.1.1 @127.0.0.1/",
+    "http:\\\\127.0.0.1/",
+    "http://[",
+])
+def test_urls_that_hide_their_real_host_are_never_fetched(url):
+    with patch.object(url_guard.requests, "get") as get:
+        with pytest.raises(url_guard.BlockedURL):
+            url_guard.safe_get(url)
+    get.assert_not_called()
+
+
+def _public(host):
+    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+
+
+@pytest.mark.parametrize("url, host, sent", [
+    ("http://\u00df.example/", "xn--zca.example", "http://xn--zca.example/"),
+    ("http://Example.COM/a post", "example.com", "http://example.com/a%20post"),
+])
+def test_the_name_checked_is_the_name_fetched(url, host, sent):
+    with patch.object(url_guard, "_resolve", side_effect=_public) as resolve, \
+         patch.object(url_guard.requests, "get", return_value=MagicMock(status_code=200)) as get:
+        url_guard.safe_get(url)
+
+    assert resolve.call_args.args[0] == host
+    assert get.call_args.args[0] == sent
+
+
+def test_a_name_that_does_not_resolve_is_not_fetched():
+    with patch.object(url_guard, "_resolve", side_effect=socket.gaierror()), \
+         patch.object(url_guard.requests, "get") as get:
+        with pytest.raises(url_guard.BlockedURL):
+            url_guard.safe_get("http://no-such-host.example/")
+    get.assert_not_called()

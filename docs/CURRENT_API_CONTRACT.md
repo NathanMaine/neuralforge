@@ -158,7 +158,7 @@ JSON body:
 }
 ```
 
-The URL, and every redirect from it, must resolve to a public address, or the request returns `400`.
+The URL must be plain `http` or `https`, without credentials, and resolve to a public address, or the request returns `400`. Redirects and discovered links are checked the same way and are not fetched if they fail; if that leaves nothing to store, the request returns `502`.
 
 Returns `502` when nothing was stored and nothing was already stored, including when no article could be found or fetched. The response counts `unfetched` (the part of `skipped` that could not be fetched) and `failed`.
 
