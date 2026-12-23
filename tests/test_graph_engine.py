@@ -474,3 +474,52 @@ def test_contradictions_can_be_filtered_by_the_topic_discovery_recorded(engine, 
 
     assert len(engine.find_contradictions(topic)) == found
     assert len(engine.find_changes_since("2000-01-01", topic=topic)) == found
+
+
+# ===================================================================
+# Expired and removed relationships
+# ===================================================================
+
+@pytest.fixture
+def chain(store):
+    """Alice -contradicts-> Graphs -expert_in-> Bob, reloading as rarely as production."""
+    alice = store.add_node("Alice", NodeType.expert)
+    graphs = store.add_node("Graphs", NodeType.concept)
+    bob = store.add_node("Bob", NodeType.expert)
+    first = store.add_edge(alice.id, graphs.id, EdgeType.contradicts)
+    store.add_edge(graphs.id, bob.id, EdgeType.expert_in)
+    engine = GraphEngine(store, reload_interval=3600)
+    engine.load()
+    return engine, alice, graphs, bob, first
+
+
+def test_an_expired_edge_is_not_reported_as_current(chain):
+    engine, alice, _, bob, first = chain
+    engine.store.expire_edge(first.id, "2020-01-01T00:00:00")
+
+    assert engine.find_contradictions() == []
+    assert engine.traverse(alice.id).edges == []
+    assert engine.shortest_path(alice.id, bob.id) == []
+    assert [r.expert_name for r in engine.expert_authority("Graphs")] == ["Bob"]
+
+
+def test_history_still_shows_what_was_true_then(chain):
+    engine, alice, _, _, first = chain
+    engine.store.update_edge(
+        first.id, valid_from="2019-01-01T00:00:00", valid_to="2020-01-01T00:00:00"
+    )
+
+    then = engine.traverse(alice.id, depth=1, as_of="2019-06-01T00:00:00")
+
+    assert [edge.id for edge in then.edges] == [first.id]
+    assert first.id in [edge.id for edge in engine.find_changes_since("2000-01-01")]
+
+
+@pytest.mark.parametrize("change", ["expire_edge", "delete_edge"])
+def test_a_removed_edge_leaves_paths_at_once(chain, change):
+    engine, alice, graphs, bob, first = chain
+    assert engine.shortest_path(alice.id, bob.id) == [alice.id, graphs.id, bob.id]
+
+    getattr(engine.store, change)(first.id)
+
+    assert engine.shortest_path(alice.id, bob.id) == []

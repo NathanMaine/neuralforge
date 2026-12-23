@@ -6,6 +6,7 @@ environments and testing.
 import logging
 import time
 from collections import deque
+from datetime import datetime
 from typing import Optional
 
 from forge.graph.models import (
@@ -50,6 +51,7 @@ class GraphEngine:
         self._pending_nodes: list[dict] = []
         self._pending_edges: list[dict] = []
         self._last_reload: float = 0
+        self._loaded_revision: Optional[int] = None
         self._reload_interval = reload_interval
 
     # ------------------------------------------------------------------
@@ -63,6 +65,7 @@ class GraphEngine:
         else:
             self._load_networkx()
         self._last_reload = time.time()
+        self._loaded_revision = self.store.revision
         self._pending_nodes.clear()
         self._pending_edges.clear()
 
@@ -71,7 +74,7 @@ class GraphEngine:
         g = nx.DiGraph()
         for _, row in self.store.nodes_df.iterrows():
             g.add_node(row["id"], name=row["name"], node_type=row["node_type"])
-        for _, row in self.store.edges_df.iterrows():
+        for _, row in self.store.current_edges().iterrows():
             g.add_edge(
                 row["source_id"],
                 row["target_id"],
@@ -85,22 +88,19 @@ class GraphEngine:
 
     def _load_cugraph(self) -> None:  # pragma: no cover
         """Build a cuGraph graph from the store."""
-        if self.store.edges_df.empty:
+        edges = self.store.current_edges()
+        if edges.empty:
             self._graph = None
             return
-        edf = cudf.DataFrame(
-            {
-                "src": self.store.edges_df["source_id"],
-                "dst": self.store.edges_df["target_id"],
-            }
-        )
+        edf = cudf.DataFrame({"src": edges["source_id"], "dst": edges["target_id"]})
         g = cugraph.Graph(directed=True)
         g.from_cudf_edgelist(edf, source="src", destination="dst")
         self._graph = g
 
     def _maybe_reload(self) -> None:
-        """Reload from store if the reload interval has elapsed."""
-        if time.time() - self._last_reload >= self._reload_interval:
+        """Reload if the store has changed, or edges may have expired since."""
+        if (self.store.revision != self._loaded_revision
+                or time.time() - self._last_reload >= self._reload_interval):
             self.load()
 
     def force_reload(self) -> None:
@@ -152,9 +152,11 @@ class GraphEngine:
     ) -> TraversalResult:
         """BFS traversal from a node up to ``depth`` hops.
 
-        Filters edges by ``edge_types`` and temporal ``as_of`` if provided.
+        Follows the edges valid at ``as_of`` (default: now), filtered by
+        ``edge_types`` if provided.
         """
         self._maybe_reload()
+        as_of = as_of or datetime.now().isoformat()
         if self._graph is None:
             return TraversalResult(root_id=node_id, depth=0)
 
@@ -292,7 +294,8 @@ class GraphEngine:
         self._maybe_reload()
         contradictions: list[Contradiction] = []
 
-        if self.store.edges_df.empty:
+        edges = self.store.current_edges()
+        if edges.empty:
             return contradictions
 
         contra_types = {
@@ -303,12 +306,8 @@ class GraphEngine:
             EdgeType.agrees_with.value,
         }
 
-        contra_edges = self.store.edges_df[
-            self.store.edges_df["edge_type"].isin(contra_types)
-        ]
-        agree_edges = self.store.edges_df[
-            self.store.edges_df["edge_type"].isin(agree_types)
-        ]
+        contra_edges = edges[edges["edge_type"].isin(contra_types)]
+        agree_edges = edges[edges["edge_type"].isin(agree_types)]
 
         # Pair contradiction edges with agreement edges on shared nodes
         for _, c_row in contra_edges.iterrows():
@@ -363,9 +362,10 @@ class GraphEngine:
             return rankings
 
         pr_scores = self.pagerank()
+        now = datetime.now().isoformat()
 
         for expert in experts:
-            edges = self.store.get_edges_for_node(expert.id)
+            edges = self.store.get_edges_for_node(expert.id, as_of=now)
             topic_edge_count = 0
             for edge in edges:
                 other_id = (
@@ -462,6 +462,9 @@ class GraphEngine:
                 )
             self._graph = g
 
+        # Keep this view for the queries chained onto it.
+        self._loaded_revision = self.store.revision
+        self._last_reload = time.time()
         return self
 
     # ------------------------------------------------------------------

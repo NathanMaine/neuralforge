@@ -55,6 +55,8 @@ class GraphStore:
 
         self.nodes_df = self._load_or_create(self._nodes_path, _NODE_COLUMNS)
         self.edges_df = self._load_or_create(self._edges_path, _EDGE_COLUMNS)
+        # Counts changes, so that an engine knows its graph is out of date.
+        self.revision = 0
         # Set while a node exists only in memory; cleared by a successful save.
         self.unsaved = False
 
@@ -150,6 +152,7 @@ class GraphStore:
             [self.nodes_df, pd.DataFrame([row])], ignore_index=True
         )
         self.unsaved = True
+        self.revision += 1
         return Node(
             id=node_id,
             name=name,
@@ -248,6 +251,7 @@ class GraphStore:
         self.edges_df = pd.concat(
             [self.edges_df, pd.DataFrame([row])], ignore_index=True
         )
+        self.revision += 1
         return Edge(
             id=edge_id,
             source_id=source_id,
@@ -286,6 +290,7 @@ class GraphStore:
                 value = value.value
             self.edges_df.loc[mask, key] = value
 
+        self.revision += 1
         return self._row_to_edge(self.edges_df[mask].iloc[0])
 
     def expire_edge(self, edge_id: str, valid_to: Optional[str] = None) -> Optional[Edge]:
@@ -301,10 +306,21 @@ class GraphStore:
         valid_to = valid_to or datetime.now().isoformat()
         return self.update_edge(edge_id, valid_to=valid_to)
 
+    def current_edges(self) -> pd.DataFrame:
+        """Edges that hold now: already started and not yet expired."""
+        if self.edges_df.empty:
+            return self.edges_df
+        now = datetime.now().isoformat()
+        return self.edges_df[
+            (self.edges_df["valid_from"] <= now)
+            & (self.edges_df["valid_to"].isna() | (self.edges_df["valid_to"] >= now))
+        ]
+
     def delete_edge(self, edge_id: str) -> None:
         """Permanently remove an edge from the store."""
         mask = self.edges_df["id"] != edge_id
         self.edges_df = self.edges_df[mask].reset_index(drop=True)
+        self.revision += 1
 
     def get_edges_for_node(
         self,
