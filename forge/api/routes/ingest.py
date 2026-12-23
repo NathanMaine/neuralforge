@@ -18,7 +18,7 @@ from forge.ingest.document_loader import (
     LOADERS, DocumentTooLarge, UnsupportedDocument, load_document, too_large,
 )
 from forge.ingest.pii_scrubber import scrub_pii
-from forge.ingest.upserter import MAX_NAME_CHARS, MAX_SOURCE_CHARS, ingest_chunks
+from forge.ingest.upserter import MAX_NAME_CHARS, ingest_chunks
 from forge.ingest.url_guard import BlockedURL, check_url
 
 router = APIRouter(prefix="/api/ingest", tags=["ingest"])
@@ -53,9 +53,11 @@ class AddSourceRequest(BaseModel):
 
 class AutoCaptureRequest(BaseModel):
     messages: list[dict]
+    # The creator identifies an expert, so an oversize one is refused. A long
+    # title or source is shortened on storage rather than losing the capture.
     creator: str = Field("auto-capture", max_length=MAX_NAME_CHARS)
-    title: str = Field("", max_length=MAX_NAME_CHARS)
-    source: str = Field("auto-capture", max_length=MAX_SOURCE_CHARS)
+    title: str = ""
+    source: str = "auto-capture"
 
 
 # --- Helpers ---

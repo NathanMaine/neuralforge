@@ -261,11 +261,22 @@ def test_an_auto_capture_over_the_limit_is_refused(client, monkeypatch):
     stored.assert_not_called()
 
 
-@pytest.mark.parametrize("field, size", [("creator", 301), ("title", 301), ("source", 2001)])
-def test_an_auto_capture_with_an_oversized_name_field_is_refused(client, field, size):
-    body = {"messages": [{"role": "user", "content": "hi"}], field: "x" * size}
+def test_an_auto_capture_with_an_oversized_creator_is_refused(client):
+    body = {"messages": [{"role": "user", "content": "hi"}], "creator": "x" * 301}
     with patch("forge.api.routes.ingest.ingest_chunks", new_callable=AsyncMock) as stored:
         response = client.post("/api/ingest/auto-capture", json=body)
 
     assert response.status_code == 422
     stored.assert_not_called()
+
+
+@pytest.mark.parametrize("field, size", [("title", 301), ("source", 2001)])
+def test_a_long_title_or_source_does_not_lose_an_auto_capture(client, field, size):
+    # A hook cannot retry by hand; ingest_chunks shortens these when storing.
+    body = {"messages": [{"role": "user", "content": "hi"}], field: "x" * size}
+    with patch("forge.api.routes.ingest.ingest_chunks",
+               new_callable=AsyncMock, return_value=1) as stored:
+        response = client.post("/api/ingest/auto-capture", json=body)
+
+    assert response.status_code == 200
+    stored.assert_called_once()
