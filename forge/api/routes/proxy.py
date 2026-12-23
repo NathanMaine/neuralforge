@@ -11,7 +11,7 @@ Supports streaming and non-streaming responses.
 import json
 import logging
 import time
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -113,12 +113,12 @@ async def chat_completions(
     # --- Input guardrails ---
     from forge.api.main import get_guardrails_engine
     guardrails = get_guardrails_engine()
-    input_check = {"allowed": True, "reason": None, "scrubbed_query": user_query}
+    input_check: dict[str, Any] = {"allowed": True, "reason": None, "scrubbed_query": user_query}
 
-    guarded = bool(guardrails and guardrails.enabled)
-    if guarded:
+    rails = guardrails if guardrails and guardrails.enabled else None
+    if rails:
         try:
-            input_check = await guardrails.check_input(user_query)
+            input_check = await rails.check_input(user_query)
         except BackendUnavailable as exc:
             return _guardrails_error_response(exc)
         if not input_check["allowed"]:
@@ -181,7 +181,7 @@ async def chat_completions(
 
     # --- Generate ---
     # An output rail needs the whole answer, so guarded streams are buffered.
-    if stream and not guarded:
+    if stream and not rails:
         response = await _stream_response(augmented_messages, max_tokens, temperature)
         if retrieval_error:
             response.headers["X-NeuralForge-Retrieval"] = "unavailable"
@@ -200,9 +200,9 @@ async def chat_completions(
     except (KeyError, IndexError, TypeError):
         pass
 
-    if guarded and response_text:
+    if rails and response_text:
         try:
-            output_check = await guardrails.check_output(effective_query, response_text)
+            output_check = await rails.check_output(effective_query, response_text)
         except BackendUnavailable as exc:
             return _guardrails_error_response(exc)
         if not output_check["allowed"]:

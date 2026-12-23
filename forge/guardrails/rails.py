@@ -56,6 +56,7 @@ class GuardrailsEngine:
             self._rails.register_prompt_context("topic", config.GUARDRAILS_TOPIC)
 
     async def _check(self, messages: list[dict], rail_type):
+        assert self._rails is not None  # callers check this first
         try:
             return await self._rails.check_async(messages, rail_types=[rail_type])
         except Exception as exc:
