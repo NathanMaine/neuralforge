@@ -131,3 +131,15 @@ def test_pagerank_of_a_graph_without_edges_is_uniform(gpu, tmp_path):
     engine.load()
 
     assert engine.pagerank() == pytest.approx(dict.fromkeys(ids, 0.25))
+
+
+def test_a_graph_without_edges_gives_every_node_its_own_community(gpu, tmp_path):
+    store = GraphStore(data_dir=str(tmp_path / "bare"))
+    ids = [store.add_node(name, NodeType.concept).id for name in ("a", "b", "c")]
+    engine = engine_module.GraphEngine(store, reload_interval=3600)
+    engine.load()
+
+    communities = engine.find_communities()
+
+    assert set(communities) == set(ids)
+    assert len(set(communities.values())) == 3

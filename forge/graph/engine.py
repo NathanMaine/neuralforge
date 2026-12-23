@@ -260,7 +260,10 @@ class GraphEngine:
         """
         self._maybe_reload()
         if self._graph is None:
-            return {}
+            if not HAS_CUGRAPH:
+                return {}
+            # Without edges there is no cuGraph graph; every node stands alone.
+            return {node: number for number, node in enumerate(self.store.nodes_df["id"])}
 
         if HAS_CUGRAPH:
             # cuGraph's Louvain only accepts an undirected graph.
