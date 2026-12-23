@@ -267,6 +267,20 @@ class GraphEngine:
         except (nx.NetworkXNoPath, nx.NodeNotFound):
             return []
 
+    def _matches_topic(self, edge: Edge, topic: Optional[str]) -> bool:
+        """True if *topic* names an endpoint or what discovery recorded on the edge."""
+        if not topic:
+            return True
+        needle = topic.lower()
+        texts = [
+            node.name for node in
+            (self.store.get_node(edge.source_id), self.store.get_node(edge.target_id))
+            if node
+        ]
+        metadata = edge.metadata or {}
+        texts += [str(metadata.get(key, "")) for key in ("topic", "summary")]
+        return any(needle in text.lower() for text in texts)
+
     def find_contradictions(self, topic: Optional[str] = None) -> list[Contradiction]:
         """Find contradicting edges in the graph.
 
@@ -296,20 +310,10 @@ class GraphEngine:
             self.store.edges_df["edge_type"].isin(agree_types)
         ]
 
-        def _topic_match(edge_obj: Edge) -> bool:
-            """Return True if at least one endpoint matches the topic."""
-            if not topic:
-                return True
-            src_node = self.store.get_node(edge_obj.source_id)
-            tgt_node = self.store.get_node(edge_obj.target_id)
-            src_ok = src_node and topic.lower() in src_node.name.lower()
-            tgt_ok = tgt_node and topic.lower() in tgt_node.name.lower()
-            return bool(src_ok or tgt_ok)
-
         # Pair contradiction edges with agreement edges on shared nodes
         for _, c_row in contra_edges.iterrows():
             c_edge = self.store._row_to_edge(c_row)
-            if not _topic_match(c_edge):
+            if not self._matches_topic(c_edge, topic):
                 continue
 
             for _, a_row in agree_edges.iterrows():
@@ -332,7 +336,7 @@ class GraphEngine:
         if not contradictions:
             for _, c_row in contra_edges.iterrows():
                 c_edge = self.store._row_to_edge(c_row)
-                if not _topic_match(c_edge):
+                if not self._matches_topic(c_edge, topic):
                     continue
                 contradictions.append(
                     Contradiction(
@@ -404,13 +408,8 @@ class GraphEngine:
         results = []
         for _, row in self.store.edges_df[mask].iterrows():
             edge = self.store._row_to_edge(row)
-            if topic:
-                src = self.store.get_node(edge.source_id)
-                tgt = self.store.get_node(edge.target_id)
-                src_match = src and topic.lower() in src.name.lower()
-                tgt_match = tgt and topic.lower() in tgt.name.lower()
-                if not (src_match or tgt_match):
-                    continue
+            if not self._matches_topic(edge, topic):
+                continue
             results.append(edge)
         return results
 

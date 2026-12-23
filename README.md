@@ -181,7 +181,7 @@ Every response flows through 4 context layers:
 
 NeuralForge builds a graph of your experts. Uploading content creates the expert node. Relationships come from the discovery job (every 6 hours) or from edges you add through the graph API or MCP.
 
-Discovery compares the closest stored passages of each pair of experts. If they are similar enough to be about the same thing, the model labels the pair as agreeing, disagreeing or extending, and that becomes an edge.
+Discovery compares stored passages of a sample of expert pairs and takes the closest two for each. If they are similar enough to be about the same thing, the model labels the pair as agreeing, disagreeing or extending, and that becomes an edge.
 
 ### Contradiction Detection
 
@@ -239,7 +239,7 @@ Ingested content is scrubbed of the same PII patterns before it is stored.
 
 ## Benchmarks
 
-No benchmark harness is included yet, and no performance numbers are published.
+No benchmark harness is included yet, and no measured results are published. Speed and memory figures elsewhere in the docs are estimates.
 
 ---
 

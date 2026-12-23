@@ -10,6 +10,7 @@ from typing import Optional
 
 from forge.config import DISCOVERY_CONFIDENCE_FLOOR, DISCOVERY_MIN_SIMILARITY
 from forge.core import nim_client, qdrant_client
+from forge.core.errors import BackendUnavailable
 from forge.graph.engine import GraphEngine
 
 logger = logging.getLogger(__name__)
@@ -61,6 +62,9 @@ async def discover_pair(expert_a: str, expert_b: str) -> Optional[dict]:
     result = await nim_client.classify_json(CLASSIFICATION_PROMPT.format(
         expert_a=expert_a, expert_b=expert_b, text_a=text_a, text_b=text_b,
     ))
+
+    if result is None:
+        raise BackendUnavailable("language model")
 
     # Model output is untrusted: only a known label with a sane score counts.
     if not isinstance(result, dict):

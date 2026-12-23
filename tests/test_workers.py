@@ -160,6 +160,17 @@ class TestDiscoveryWorker:
             result = await run_discovery()
         assert result["pairs_checked"] == 0
 
+    @pytest.mark.parametrize("collection, errors", [(None, 1), ({"status": "missing"}, 0)])
+    @pytest.mark.asyncio
+    async def test_an_unreachable_database_is_an_error_and_an_empty_one_is_not(
+        self, graph, collection, errors,
+    ):
+        with _experts(), patch(
+            "forge.workers.discovery_worker.get_collection_info", return_value=collection,
+        ):
+            result = await run_discovery()
+        assert result["errors"] == errors
+
     @pytest.mark.asyncio
     async def test_relationship_is_saved_to_disk(self, graph, tmp_path):
         with _experts("alice", "bob"), _discover(side_effect=_found):

@@ -462,3 +462,15 @@ class TestReloadBehavior:
         time.sleep(0.01)
         engine.force_reload()
         assert engine._last_reload > old_ts
+
+
+@pytest.mark.parametrize("topic, found", [("quantization", 1), ("QUANTIZ", 1), ("sourdough", 0)])
+def test_contradictions_can_be_filtered_by_the_topic_discovery_recorded(engine, topic, found):
+    engine.add_expert("Nora")
+    engine.add_expert("Omar")
+    engine.add_relationship(
+        "Nora", "Omar", "contradicts", topic="four-bit quantization", summary="They disagree.",
+    )
+
+    assert len(engine.find_contradictions(topic)) == found
+    assert len(engine.find_changes_since("2000-01-01", topic=topic)) == found

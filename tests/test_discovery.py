@@ -6,6 +6,7 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from forge.core import qdrant_client
+from forge.core.errors import BackendUnavailable
 from forge.graph import discovery
 from forge.graph.discovery import (
     CLASSIFICATION_PROMPT,
@@ -98,8 +99,13 @@ class TestDiscoverPair:
         result, _ = await _discover({**self.REPLY, "confidence": discovery.DISCOVERY_CONFIDENCE_FLOOR})
         assert result is not None
 
+    @pytest.mark.asyncio
+    async def test_a_model_that_cannot_answer_is_an_error(self):
+        # Otherwise an outage looks like a run that found nothing.
+        with pytest.raises(BackendUnavailable):
+            await _discover(None)
+
     @pytest.mark.parametrize("reply", [
-        None,
         {"relationship": "agrees", "confidence": 0.1},
         {"relationship": "agrees"},
         {"relationship": "agrees", "confidence": "0.9"},

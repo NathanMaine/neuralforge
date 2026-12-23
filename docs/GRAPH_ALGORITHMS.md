@@ -252,10 +252,11 @@ changes = engine.find_changes_since("2025-01-01", topic="LoRA")
 
 Every 6 hours (configurable), the discovery worker:
 
-1. Selects pairs of experts with shared topics
-2. Retrieves relevant chunks from Qdrant for each expert
-3. Sends paired excerpts to NIM for relationship classification
-4. Creates graph edges for relationships above the confidence floor (default 0.6)
+1. Takes a random sample of expert pairs that are not yet linked
+2. Compares a sample of up to 20 passages from the first expert with the second expert's passages, and keeps the closest pair
+3. Skips the pair if the two passages are less similar than `DISCOVERY_MIN_SIMILARITY` (default 0.65)
+4. Sends the two passages to NIM for relationship classification
+5. Creates graph edges for relationships above the confidence floor (default 0.6)
 
 ### Classification Types
 
@@ -263,7 +264,7 @@ Every 6 hours (configurable), the discovery worker:
 |:---|:---|
 | `agrees` | `agrees_with` |
 | `disagrees` | `contradicts` |
-| `extends` | `derived_from` |
+| `extends` | `related_to` |
 | `unrelated` | No edge created |
 
 ### Configuration
@@ -273,6 +274,7 @@ Every 6 hours (configurable), the discovery worker:
 DISCOVERY_INTERVAL_HOURS=6
 DISCOVERY_PAIRS_PER_RUN=20
 DISCOVERY_CONFIDENCE_FLOOR=0.6
+DISCOVERY_MIN_SIMILARITY=0.65
 ```
 
 ---
