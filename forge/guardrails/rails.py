@@ -7,6 +7,7 @@ Without *nemoguardrails* installed the engine is disabled.  Once enabled, a
 rail that cannot run fails the request rather than letting it through.
 """
 import logging
+import os
 
 import forge.config as config
 from forge.core.errors import BackendUnavailable
@@ -14,15 +15,23 @@ from forge.guardrails import actions
 
 logger = logging.getLogger(__name__)
 
+# NeMo reports usage to NVIDIA unless told not to. Set before it is imported.
+os.environ.setdefault("NEMO_GUARDRAILS_NO_USAGE_STATS", "1")
+
 # NeMo Guardrails may not be installed in dev/test environments
 try:
+    import nemoguardrails  # type: ignore[import-untyped]  # noqa: F401
+except ModuleNotFoundError as exc:
+    if exc.name != "nemoguardrails":
+        raise
+    HAS_GUARDRAILS = False
+    logger.warning("NeMo Guardrails not installed -- running without safety rails")
+else:
+    # A version without these fails loudly rather than running unguarded.
     from nemoguardrails import RailsConfig, LLMRails  # type: ignore[import-untyped]
     from nemoguardrails.rails.llm.options import RailStatus, RailType
 
     HAS_GUARDRAILS = True
-except ImportError:
-    HAS_GUARDRAILS = False
-    logger.warning("NeMo Guardrails not installed -- running without safety rails")
 
 
 class GuardrailsEngine:

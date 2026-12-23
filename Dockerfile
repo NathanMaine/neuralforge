@@ -25,6 +25,9 @@ COPY . .
 RUN mkdir -p data/logs data/graph && chown -R rapids:conda /app
 USER rapids
 
+# NeMo Guardrails otherwise reports usage to NVIDIA.
+ENV NEMO_GUARDRAILS_NO_USAGE_STATS=1
+
 EXPOSE 8090
 
 # Health check against the API root

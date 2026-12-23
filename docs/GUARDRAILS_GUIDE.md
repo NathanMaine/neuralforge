@@ -49,6 +49,8 @@ The judge is the same model that answers (`NIM_MODEL` at `NIM_URL`). It has to r
 
 `/health` reports `guardrails.enabled`.
 
+NeMo Guardrails reports anonymous usage to NVIDIA by default. NeuralForge turns that off. Set `NEMO_GUARDRAILS_NO_USAGE_STATS=0` to turn it back on.
+
 ### Without the package
 
 If `nemoguardrails` is not installed, the app runs with no rails and logs `NeMo Guardrails not installed -- running without safety rails`. It is in `requirements.txt`, so this only happens in a hand-built environment. A broken rails configuration stops the app at startup.
