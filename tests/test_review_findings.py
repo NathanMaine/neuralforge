@@ -143,7 +143,7 @@ def test_pdfs_are_never_parsed_concurrently(tmp_path):
         document.__iter__.return_value = iter([])
         return document
 
-    with patch.dict(sys.modules, {"fitz": SimpleNamespace(open=open_pdf)}):
+    with patch.dict(sys.modules, {"pymupdf": SimpleNamespace(open=open_pdf)}):
         with ThreadPoolExecutor(4) as pool:
             list(pool.map(load_pdf, [str(pdf)] * 4))
     assert peak == 1

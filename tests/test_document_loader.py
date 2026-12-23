@@ -4,6 +4,7 @@ Tests each format handler, the dispatcher, and error cases.
 """
 import csv
 import os
+import sys
 import zipfile
 import pytest
 from unittest.mock import patch, MagicMock
@@ -181,13 +182,29 @@ class TestLoadPdf:
         mock_doc.metadata = {"title": "Test PDF", "author": "Alice"}
         mock_doc.close = MagicMock()
 
-        with patch("fitz.open", return_value=mock_doc):
+        with patch("pymupdf.open", return_value=mock_doc):
             with patch("os.path.isfile", return_value=True):
                 result = load_pdf("/fake/test.pdf")
 
         assert "Page 1 content" in result["text"]
         assert result["title"] == "Test PDF"
         assert result["metadata"]["format"] == "pdf"
+
+    def test_load_pdf_reads_a_real_file_without_the_old_module_name(self, tmp_path, monkeypatch):
+        """PyMuPDF has deprecated the `fitz` name and says it will remove it."""
+        pymupdf = pytest.importorskip("pymupdf")
+        path = tmp_path / "real.pdf"
+        document = pymupdf.open()
+        for number in (1, 2):
+            document.new_page().insert_text((72, 72), f"Text on page {number}")
+        document.save(path)
+        document.close()
+        monkeypatch.setitem(sys.modules, "fitz", None)  # makes `import fitz` fail
+
+        result = load_pdf(str(path))
+
+        assert result["text"] == "Text on page 1\n\nText on page 2"
+        assert result["metadata"]["pages"] == 2
 
     def test_load_pdf_no_title_in_metadata(self):
         """PDF without title metadata uses filename stem."""
@@ -199,7 +216,7 @@ class TestLoadPdf:
         mock_doc.metadata = {}
         mock_doc.close = MagicMock()
 
-        with patch("fitz.open", return_value=mock_doc):
+        with patch("pymupdf.open", return_value=mock_doc):
             with patch("os.path.isfile", return_value=True):
                 result = load_pdf("/fake/document.pdf")
 
@@ -223,7 +240,7 @@ class TestLoadPdf:
         mock_doc.metadata = {"title": "Multi"}
         mock_doc.close = MagicMock()
 
-        with patch("fitz.open", return_value=mock_doc):
+        with patch("pymupdf.open", return_value=mock_doc):
             with patch("os.path.isfile", return_value=True):
                 result = load_pdf("/fake/multi.pdf")
 

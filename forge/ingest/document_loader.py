@@ -39,7 +39,7 @@ def _read_part(archive, name: str) -> str:
 
 
 def load_pdf(filepath: str) -> dict:
-    """Extract text from a PDF using PyMuPDF (fitz).
+    """Extract text from a PDF using PyMuPDF.
 
     Parameters
     ----------
@@ -60,14 +60,15 @@ def load_pdf(filepath: str) -> dict:
     """
     _check_exists(filepath)
     try:
-        import fitz  # PyMuPDF
+        import pymupdf
     except ImportError:
-        raise ImportError("PyMuPDF (fitz) is required to load PDFs: pip install pymupdf")
+        raise ImportError("PyMuPDF is required to load PDFs: pip install pymupdf")
 
     with _PDF_LOCK:
-        doc = fitz.open(filepath)
+        doc = pymupdf.open(filepath)
         pages: list[str] = []
-        for page in doc:
+        # Pages iterate through __getitem__, which mypy does not recognize.
+        for page in doc:  # type: ignore[attr-defined]
             text = page.get_text()
             if text and text.strip():
                 pages.append(text.strip())
