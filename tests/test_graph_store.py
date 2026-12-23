@@ -2,6 +2,7 @@
 and Parquet persistence round-trip."""
 import json
 import os
+from unittest.mock import patch
 from datetime import datetime, timedelta
 
 import pandas as pd
@@ -466,3 +467,24 @@ class TestGraphStats:
     def test_stats_returns_graphstats_model(self, store):
         stats = store.get_stats()
         assert isinstance(stats, GraphStats)
+
+
+def test_a_save_that_dies_midway_leaves_the_last_good_graph(store):
+    store.add_node("first", NodeType.concept)
+    store.save()
+    store.add_node("second", NodeType.concept)
+
+    def half_written(frame, target, **kwargs):
+        if hasattr(target, "write"):
+            target.write(b"PAR1 cut off")
+        else:
+            with open(target, "wb") as handle:
+                handle.write(b"PAR1 cut off")
+        raise OSError("No space left on device")
+
+    with patch.object(pd.DataFrame, "to_parquet", half_written), pytest.raises(OSError):
+        store.save()
+
+    reopened = GraphStore(data_dir=store.data_dir)
+    assert [node.name for node in reopened.get_nodes_by_type(NodeType.concept)] == ["first"]
+    assert store.unsaved

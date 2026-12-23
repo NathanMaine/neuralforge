@@ -347,10 +347,23 @@ class GraphStore:
     # ------------------------------------------------------------------
 
     def save(self) -> None:
-        """Write DataFrames to Parquet files."""
-        self.nodes_df.to_parquet(self._nodes_path, index=False)
-        self.edges_df.to_parquet(self._edges_path, index=False)
+        """Write DataFrames to Parquet files.
+
+        Each file is replaced whole, so an interrupted save leaves the previous
+        one readable.  The two are replaced one after the other.
+        """
+        self._replace_parquet(self.nodes_df, self._nodes_path)
+        self._replace_parquet(self.edges_df, self._edges_path)
         self.unsaved = False
+
+    @staticmethod
+    def _replace_parquet(frame: pd.DataFrame, path: str) -> None:
+        temporary = f"{path}.tmp"
+        with open(temporary, "wb") as handle:
+            frame.to_parquet(handle, index=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
 
     # ------------------------------------------------------------------
     # Stats
