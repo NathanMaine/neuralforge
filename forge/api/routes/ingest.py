@@ -304,7 +304,9 @@ async def auto_capture(req: AutoCaptureRequest):
             text_parts.append(f"{role}: {content}")
 
     combined_text = "\n\n".join(text_parts)
-    if len(combined_text) > config.MAX_UPLOAD_MB * 1024 * 1024:
+    # The title and source are searched for personal data too, so they count.
+    size = len(combined_text) + len(req.title) + len(req.source)
+    if size > config.MAX_UPLOAD_MB * 1024 * 1024:
         raise HTTPException(status_code=413, detail=str(too_large()))
 
     # PII scrub

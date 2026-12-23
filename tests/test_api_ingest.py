@@ -280,3 +280,16 @@ def test_a_long_title_or_source_does_not_lose_an_auto_capture(client, field, siz
 
     assert response.status_code == 200
     stored.assert_called_once()
+
+
+@pytest.mark.parametrize("field", ["title", "source"])
+def test_a_huge_auto_capture_name_counts_toward_the_limit(client, monkeypatch, field):
+    # Both are searched for personal data before they are shortened.
+    monkeypatch.setattr("forge.config.MAX_UPLOAD_MB", 1)
+    body = {"messages": [{"role": "user", "content": "hi"}], field: "x" * 1_100_000}
+    with patch("forge.api.routes.ingest.ingest_chunks",
+               new_callable=AsyncMock, return_value=1) as stored:
+        response = client.post("/api/ingest/auto-capture", json=body)
+
+    assert response.status_code == 413
+    stored.assert_not_called()

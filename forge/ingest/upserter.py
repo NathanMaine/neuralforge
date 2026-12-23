@@ -19,6 +19,11 @@ MAX_NAME_CHARS = 300
 MAX_SOURCE_CHARS = 2000  # room for a long URL
 
 
+def _encodable(value: str) -> str:
+    """Replace half characters, which the embedding and database calls refuse."""
+    return value.encode("utf-8", errors="replace").decode("utf-8")
+
+
 async def ingest_chunks(
     chunks: list[str],
     creator: str,
@@ -48,8 +53,10 @@ async def ingest_chunks(
     """
     if not chunks:
         return 0
-    title, creator = title[:MAX_NAME_CHARS], creator[:MAX_NAME_CHARS]
-    source = source[:MAX_SOURCE_CHARS]
+    chunks = [_encodable(chunk) for chunk in chunks]
+    title = _encodable(title[:MAX_NAME_CHARS])
+    creator = _encodable(creator[:MAX_NAME_CHARS])
+    source = _encodable(source[:MAX_SOURCE_CHARS])
 
     # Batch embed all chunks
     vecs = await embeddings.get_embeddings_batch(chunks)

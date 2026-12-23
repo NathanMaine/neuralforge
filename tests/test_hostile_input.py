@@ -4,6 +4,7 @@ Uploads, fetched web pages and model replies are all untrusted. A pattern that
 takes quadratic time holds the interpreter lock, so it stalls every request
 even when it runs in a worker thread.
 """
+import json
 import struct
 import time
 import tracemalloc
@@ -169,6 +170,22 @@ async def test_creator_and_source_names_are_not_copied_unbounded_into_every_chun
     payload = upsert.call_args[0][0][0]["payload"]
     assert (len(payload["creator"]), len(payload["source"])) == (300, 2000)
     assert register.call_args[0][0] == payload["creator"]
+
+
+@pytest.mark.asyncio
+async def test_half_an_emoji_does_not_stop_a_chunk_being_stored():
+    # A client that cuts an emoji in two sends text that cannot be encoded.
+    stored = []
+    with patch("forge.ingest.upserter.embeddings.get_embeddings_batch",
+               new_callable=AsyncMock, return_value=[[0.1]]) as embed, \
+         patch("forge.ingest.upserter.qdrant_client.upsert_points",
+               side_effect=lambda points: stored.extend(points) or len(points)), \
+         patch("forge.ingest.upserter._register_expert"):
+        await ingest_chunks(chunks=["body \ud83d"], creator="c\udc00",
+                            title="t\ud83d", source="s\udfff")
+
+    json.dumps([embed.call_args[0][0], stored], ensure_ascii=False).encode("utf-8")
+    assert stored[0]["payload"]["text"] == "body ?"
 
 
 def test_a_pdf_over_the_limit_is_refused_without_reading_every_page(tmp_path, monkeypatch):

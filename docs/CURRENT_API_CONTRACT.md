@@ -228,7 +228,7 @@ JSON body:
 }
 ```
 
-Returns `413` when the message text is over `MAX_UPLOAD_MB` (counted in characters), and `422` when `creator` is over 300 characters. A longer `title` is stored shortened to 300 characters, a longer `source` to 2000.
+Returns `413` when the message text, `title` and `source` together are over `MAX_UPLOAD_MB` (counted in characters), and `422` when `creator` is over 300 characters. A longer `title` is stored shortened to 300 characters, a longer `source` to 2000.
 
 Known issue:
 
