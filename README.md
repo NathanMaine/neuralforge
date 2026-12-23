@@ -225,7 +225,7 @@ NeuralForge runs graph algorithms directly on the GPU via RAPIDS cuGraph, with a
 
 Requests to `/v1/chat/completions` pass through NeMo Guardrails:
 
-- **PII masking** of the latest user message before the model sees it (email, US phone, SSN, card and IP address patterns).
+- **PII masking** of user, assistant and tool messages before the model sees them (email, US phone, SSN, card and IP address patterns).
 - **Input check:** the model judges whether the message tries to override its instructions or asks for serious harm. Set `GUARDRAILS_TOPIC` to also refuse off-topic questions.
 - **Attribution check:** if the answer credits a person the graph does not contain, a caution is appended.
 

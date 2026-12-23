@@ -20,6 +20,7 @@ from forge import config
 from forge.core import nim_client
 from forge.core.errors import BackendUnavailable
 from forge.config import NIM_MODEL
+from forge.guardrails import actions
 
 router = APIRouter(tags=["proxy"])
 logger = logging.getLogger(__name__)
@@ -63,12 +64,13 @@ async def chat_completions(
             content={"error": {"message": "Invalid JSON body", "type": "invalid_request_error"}},
         )
 
+    if not isinstance(body, dict):
+        return _invalid_request("The request body must be a JSON object")
     messages = body.get("messages", [])
     if not messages:
-        return JSONResponse(
-            status_code=400,
-            content={"error": {"message": "messages is required", "type": "invalid_request_error"}},
-        )
+        return _invalid_request("messages is required")
+    if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
+        return _invalid_request("messages must be a list of objects")
 
     stream = body.get("stream", False)
     max_tokens = body.get("max_tokens", 1000)
@@ -92,15 +94,17 @@ async def chat_completions(
         return JSONResponse(content=result)
 
     # --- Auto-RAG pipeline ---
-    # Extract user query from the last user message
-    user_query = ""
-    for msg in reversed(messages):
-        if msg.get("role") == "user":
-            user_query = _text_of(msg.get("content", ""))
-            break
+    from forge.api.main import get_guardrails_engine
+    guardrails = get_guardrails_engine()
+    rails = guardrails if guardrails and guardrails.enabled else None
 
+    user_query = _last_user_text(messages)
     if not user_query:
-        # No user message -- just forward
+        if rails:
+            # The input rails judge this text; without it they would not run.
+            return _invalid_request(
+                "With guardrails on, the last user message must contain text"
+            )
         if stream:
             return await _stream_response(messages, max_tokens, temperature)
         result = await nim_client.chat_completion(
@@ -111,11 +115,12 @@ async def chat_completions(
         return JSONResponse(content=result)
 
     # --- Input guardrails ---
-    from forge.api.main import get_guardrails_engine
-    guardrails = get_guardrails_engine()
-    input_check: dict[str, Any] = {"allowed": True, "reason": None, "scrubbed_query": user_query}
+    if rails and rails.masks_pii:
+        # Clients resend the history, so mask more than the latest message.
+        messages = actions.mask_history(messages)
+        user_query = _last_user_text(messages)
 
-    rails = guardrails if guardrails and guardrails.enabled else None
+    input_check: dict[str, Any] = {"allowed": True, "reason": None, "scrubbed_query": user_query}
     if rails:
         try:
             input_check = await rails.check_input(user_query)
@@ -293,10 +298,26 @@ def _buffered_stream(result: dict) -> StreamingResponse:
 def _text_of(content) -> str:
     """Plain text of a message's content, including the list-of-parts form."""
     if isinstance(content, list):
-        return " ".join(
-            part.get("text", "") for part in content if isinstance(part, dict)
-        ).strip()
-    return content or ""
+        content = " ".join(
+            part["text"] for part in content
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+        )
+    return content.strip() if isinstance(content, str) else ""
+
+
+def _last_user_text(messages: list[dict]) -> str:
+    """Text of the last user message, or "" if there is none."""
+    for msg in reversed(messages):
+        if msg.get("role") == "user":
+            return _text_of(msg.get("content"))
+    return ""
+
+
+def _invalid_request(message: str):
+    return JSONResponse(
+        status_code=400,
+        content={"error": {"message": message, "type": "invalid_request_error"}},
+    )
 
 
 def _replace_last_user(messages: list[dict], text: str) -> list[dict]:

@@ -20,7 +20,9 @@ latest user message ──> mask PII ──> input check ──> retrieval ─�
 | `self check input` | Input | Asks the model whether the message tries to override or reveal its instructions, drop its rules, or get help seriously harming people |
 | `check attribution` | Output | If the answer credits a person who is not an expert node in the graph, appends a caution |
 
-The input rails read only the latest user message. Earlier turns and system messages are passed to the model unchanged.
+The input check judges only the latest user message, and that message must contain text: a request without one gets `400`. Earlier turns are not judged.
+
+Personal data is masked in every user, assistant and tool message, because chat clients resend the history. System and developer messages are yours and are left unchanged.
 
 Separately from NeMo, retrieved passages scoring below `RETRIEVAL_MIN_SCORE` (default 0.45) are not given to the model. That default comes from a small set of measurements with the bundled embedding model, so tune it on your own data.
 

@@ -192,6 +192,27 @@ def log_rail_decision_sync(rail_name: str, decision: bool, reason: str) -> None:
     logger.log(level, "[RAIL_AUDIT] rail=%s | status=%s | reason=%s", rail_name, status, reason)
 
 
+def mask_history(messages: list[dict]) -> list[dict]:
+    """Copy *messages* with personal data masked outside operator instructions."""
+
+    def mask(content):
+        if isinstance(content, str):
+            return scrub_pii(content)[0]
+        if isinstance(content, list):
+            return [
+                {**part, "text": scrub_pii(part["text"])[0]}
+                if isinstance(part, dict) and isinstance(part.get("text"), str) else part
+                for part in content
+            ]
+        return content
+
+    return [
+        message if message.get("role") in ("system", "developer") or "content" not in message
+        else {**message, "content": mask(message["content"])}
+        for message in messages
+    ]
+
+
 async def mask_pii(text: str) -> str:
     """Input rail: replace personal data before the model sees it."""
     return scrub_pii(text)[0]

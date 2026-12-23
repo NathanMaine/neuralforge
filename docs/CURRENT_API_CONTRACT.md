@@ -402,8 +402,9 @@ Implemented in: [forge/api/routes/proxy.py](../forge/api/routes/proxy.py)
 
 Important behavior:
 
-- Extracts the last user message as the query.
-- Runs input guardrails when enabled, which may replace that message with a PII-masked copy.
+- Returns `400` if the body is not an object or `messages` is not a list of objects.
+- Extracts the last user message as the query. With guardrails on, it must contain text, or the request returns `400`.
+- With guardrails on, masks personal data in user, assistant and tool messages, then runs the input check.
 - Retrieves layered context and injects it as a system message after existing system messages.
 - Calls NIM.
 - Runs the output guardrail when enabled.

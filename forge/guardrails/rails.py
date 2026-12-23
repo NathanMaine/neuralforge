@@ -40,10 +40,12 @@ class GuardrailsEngine:
     def __init__(self, config_dir: str | None = None):
         self.enabled = HAS_GUARDRAILS and config.GUARDRAILS_ENABLED
         self._rails = None
+        self.masks_pii = False
         self._config_dir = config_dir or config.GUARDRAILS_CONFIG_DIR
 
         if self.enabled:
             rails_config = RailsConfig.from_path(self._config_dir)
+            self.masks_pii = "mask pii input" in rails_config.rails.input.flows
             judge = rails_config.models[0]
             judge.model = config.NIM_MODEL
             judge.parameters = {"base_url": f"{config.NIM_URL}/v1", "api_key": "not-needed"}
