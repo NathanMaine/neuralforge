@@ -141,6 +141,36 @@ def count_chunks_for_expert(creator: str) -> int:
         return 0
 
 
+def sample_points(expert: str, limit: int) -> list[dict]:
+    """Return up to *limit* of *expert*'s passages as ``{text, vector}``.
+
+    Raises
+    ------
+    BackendUnavailable
+        If Qdrant cannot be reached.
+    """
+    payload = {
+        "limit": limit,
+        "with_payload": ["text"],
+        "with_vector": True,
+        "filter": {"must": [{"key": "creator", "match": {"value": expert}}]},
+    }
+    try:
+        resp = _post(f"/collections/{QDRANT_COLLECTION}/points/scroll", json=payload)
+        if resp.status_code == 404:
+            return []
+        resp.raise_for_status()
+        points = resp.json().get("result", {}).get("points", [])
+    except Exception as exc:
+        logger.warning("Failed to sample passages for %s: %s", expert, exc)
+        raise BackendUnavailable("vector database") from exc
+    return [
+        {"text": p["payload"]["text"], "vector": p["vector"]}
+        for p in points
+        if p.get("vector") and (p.get("payload") or {}).get("text")
+    ]
+
+
 def get_all_expert_names() -> list[str]:
     """Return a deduplicated, sorted list of all expert/creator names.
 

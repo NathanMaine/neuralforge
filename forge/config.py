@@ -65,6 +65,8 @@ SCRAPE_REQUEST_TIMEOUT = int(os.environ.get("SCRAPE_REQUEST_TIMEOUT", "15"))
 DISCOVERY_INTERVAL_HOURS = int(os.environ.get("DISCOVERY_INTERVAL_HOURS", "6"))
 DISCOVERY_PAIRS_PER_RUN = int(os.environ.get("DISCOVERY_PAIRS_PER_RUN", "20"))
 DISCOVERY_CONFIDENCE_FLOOR = float(os.environ.get("DISCOVERY_CONFIDENCE_FLOOR", "0.6"))
+# Two experts share a topic when two of their passages are at least this similar.
+DISCOVERY_MIN_SIMILARITY = float(os.environ.get("DISCOVERY_MIN_SIMILARITY", "0.65"))
 
 # File Types
 SUPPORTED_FILE_TYPES = {

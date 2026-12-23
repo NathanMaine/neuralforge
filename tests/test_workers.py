@@ -16,6 +16,8 @@ from forge.workers.scheduler import (
 )
 from forge.workers.discovery_worker import run_discovery
 from forge.workers.scrape_worker import run_scrape
+from forge.graph.engine import GraphEngine
+from forge.graph.store import GraphStore
 
 
 # ---------------------------------------------------------------------------
@@ -129,62 +131,84 @@ class TestScheduler:
 # ---------------------------------------------------------------------------
 
 
+def _found(a, b):
+    return {"expert_a": a, "expert_b": b, "topic": "graphs", "relationship": "agrees",
+            "confidence": 0.9, "summary": "", "similarity": 0.8}
+
+
+@pytest.fixture
+def graph(tmp_path):
+    engine = GraphEngine(GraphStore(data_dir=str(tmp_path / "graph")))
+    with patch("forge.api.main.get_graph_engine", return_value=engine):
+        yield engine
+
+
+def _experts(*names):
+    return patch("forge.workers.discovery_worker.get_all_expert_names", return_value=list(names))
+
+
+def _discover(**kwargs):
+    return patch("forge.workers.discovery_worker.discover_pair", new_callable=AsyncMock, **kwargs)
+
+
 class TestDiscoveryWorker:
-    """Tests for discovery_worker.run_discovery."""
+    """Tests for the discovery worker."""
 
     @pytest.mark.asyncio
-    @patch("forge.workers.discovery_worker.get_all_expert_names", return_value=["alice"])
-    async def test_not_enough_experts(self, mock_experts):
-        """Returns zeros when less than 2 experts."""
-        result = await run_discovery()
+    async def test_not_enough_experts(self, graph):
+        with _experts("alice"):
+            result = await run_discovery()
         assert result["pairs_checked"] == 0
+
+    @pytest.mark.asyncio
+    async def test_relationship_is_saved_to_disk(self, graph, tmp_path):
+        with _experts("alice", "bob"), _discover(side_effect=_found):
+            result = await run_discovery()
+
+        assert result == {"pairs_checked": 1, "relationships_found": 1, "errors": 0}
+        reloaded = GraphEngine(GraphStore(data_dir=str(tmp_path / "graph")))
+        reloaded.load()
+        assert reloaded.edge_count() == 1
+        assert {n.name for n in reloaded.get_all_experts()} == {"alice", "bob"}
+
+    @pytest.mark.asyncio
+    async def test_linked_pairs_are_not_asked_again(self, graph):
+        with _experts("alice", "bob"), _discover(side_effect=_found) as discover:
+            await run_discovery()
+            result = await run_discovery()
+
+        assert discover.await_count == 1
+        assert result["pairs_checked"] == 0
+        assert graph.edge_count() == 1
+
+    @pytest.mark.asyncio
+    async def test_later_runs_reach_every_pair(self, graph, monkeypatch):
+        monkeypatch.setattr("forge.workers.discovery_worker.DISCOVERY_PAIRS_PER_RUN", 1)
+        seen = set()
+        with _experts("a", "b", "c"), _discover(return_value=None) as discover:
+            for _ in range(60):
+                await run_discovery()
+        seen = {c.args for c in discover.await_args_list}
+        assert seen == {("a", "b"), ("a", "c"), ("b", "c")}
+
+    @pytest.mark.asyncio
+    async def test_nothing_found_creates_nothing(self, graph):
+        with _experts("alice", "bob"), _discover(return_value=None):
+            result = await run_discovery()
         assert result["relationships_found"] == 0
+        assert graph.edge_count() == 0
 
     @pytest.mark.asyncio
-    @patch("forge.workers.discovery_worker.discover_pair", new_callable=AsyncMock)
-    @patch("forge.workers.discovery_worker.get_shared_topics", return_value=["machine learning"])
-    @patch("forge.workers.discovery_worker.get_all_expert_names", return_value=["alice", "bob"])
-    async def test_discovery_finds_relationship(self, mock_experts, mock_topics, mock_discover):
-        """Discovers relationship between expert pair."""
-        mock_discover.return_value = {
-            "expert_a": "alice",
-            "expert_b": "bob",
-            "topic": "machine learning",
-            "relationship": "agrees",
-            "confidence": 0.85,
-            "summary": "Both agree on ML approaches.",
-        }
-
-        result = await run_discovery()
-        assert result["pairs_checked"] == 1
-        assert result["relationships_found"] == 1
-
-    @pytest.mark.asyncio
-    @patch("forge.workers.discovery_worker.get_shared_topics", return_value=[])
-    @patch("forge.workers.discovery_worker.get_all_expert_names", return_value=["alice", "bob"])
-    async def test_no_shared_topics(self, mock_experts, mock_topics):
-        """No shared topics means no discoveries."""
-        result = await run_discovery()
-        assert result["pairs_checked"] == 1
-        assert result["relationships_found"] == 0
-
-    @pytest.mark.asyncio
-    @patch("forge.workers.discovery_worker.discover_pair", new_callable=AsyncMock, return_value=None)
-    @patch("forge.workers.discovery_worker.get_shared_topics", return_value=["topic"])
-    @patch("forge.workers.discovery_worker.get_all_expert_names", return_value=["a", "b"])
-    async def test_discovery_returns_none(self, mock_experts, mock_topics, mock_discover):
-        """discover_pair returning None is handled."""
-        result = await run_discovery()
-        assert result["pairs_checked"] == 1
-        assert result["relationships_found"] == 0
-
-    @pytest.mark.asyncio
-    @patch("forge.workers.discovery_worker.get_shared_topics", side_effect=Exception("network error"))
-    @patch("forge.workers.discovery_worker.get_all_expert_names", return_value=["a", "b"])
-    async def test_discovery_handles_errors(self, mock_experts, mock_topics):
-        """Errors during discovery are counted."""
-        result = await run_discovery()
+    async def test_errors_are_counted(self, graph):
+        with _experts("alice", "bob"), _discover(side_effect=RuntimeError("boom")):
+            result = await run_discovery()
         assert result["errors"] == 1
+
+    @pytest.mark.asyncio
+    async def test_skips_without_a_graph(self):
+        with patch("forge.api.main.get_graph_engine", return_value=None), _experts("a", "b"):
+            result = await run_discovery()
+        assert result["pairs_checked"] == 0
 
 
 # ---------------------------------------------------------------------------

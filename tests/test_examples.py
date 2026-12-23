@@ -25,6 +25,7 @@ def app_client(tmp_path):
     bo = engine.add_node(name="Bo Diddley", node_type=NodeType.expert)
     engine.add_edge(source_id=ada.id, target_id=bo.id, edge_type=EdgeType.contradicts)
     with patch("forge.api.main.graph_engine", engine), \
+         patch("forge.api.main.guardrails_engine", None), \
          patch("forge.core.embeddings.get_embedding", AsyncMock(return_value=[0.1])), \
          patch("forge.core.qdrant_client.search_vectors", return_value=[
              {"score": 0.9, "expert": "Ada Lovelace", "title": "Notes", "text": "graphs"}]), \

@@ -1,19 +1,20 @@
-"""Comprehensive tests for forge.graph.discovery — expert relationship discovery.
+"""Tests for forge.graph.discovery -- relationships between experts.
 
-All NIM, Qdrant, and embedding calls are mocked.
+NIM and Qdrant are replaced; the graph store is real.
 """
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from forge.core import qdrant_client
+from forge.graph import discovery
 from forge.graph.discovery import (
     CLASSIFICATION_PROMPT,
     create_edge_from_discovery,
     discover_pair,
-    get_shared_topics,
+    find_closest_passages,
 )
 from forge.graph.engine import GraphEngine
 from forge.graph.store import GraphStore
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -31,230 +32,93 @@ def engine(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# find_closest_passages
+# ---------------------------------------------------------------------------
+
+
+class TestFindClosestPassages:
+    SAMPLES = [{"text": "alice one", "vector": [1.0]}, {"text": "alice two", "vector": [2.0]}]
+
+    def _search(self, scores):
+        def search(vector, limit, expert):
+            assert expert == "bob"
+            return [{"text": f"bob for {vector[0]}", "score": scores[vector[0]]}]
+        return search
+
+    def test_returns_the_most_similar_pair(self):
+        with patch.object(qdrant_client, "sample_points", return_value=self.SAMPLES), \
+             patch.object(qdrant_client, "search_vectors", self._search({1.0: 0.7, 2.0: 0.9})):
+            assert find_closest_passages("alice", "bob") == ("alice two", "bob for 2.0", 0.9)
+
+    def test_nothing_above_the_floor_is_no_shared_topic(self):
+        with patch.object(qdrant_client, "sample_points", return_value=self.SAMPLES), \
+             patch.object(qdrant_client, "search_vectors", self._search({1.0: 0.2, 2.0: 0.6})):
+            assert find_closest_passages("alice", "bob") is None
+
+    def test_expert_without_passages(self):
+        with patch.object(qdrant_client, "sample_points", return_value=[]):
+            assert find_closest_passages("alice", "bob") is None
+
+
+# ---------------------------------------------------------------------------
 # discover_pair
 # ---------------------------------------------------------------------------
 
 
+async def _discover(reply, passages=("Alice on LoRA", "Bob on LoRA", 0.8)):
+    classify = AsyncMock(return_value=reply)
+    with patch.object(discovery, "find_closest_passages", return_value=passages), \
+         patch.object(discovery.nim_client, "classify_json", classify):
+        return await discover_pair("alice", "bob"), classify
+
+
 class TestDiscoverPair:
-    """Tests for discover_pair."""
+    REPLY = {"relationship": "agrees", "confidence": 0.85, "topic": "LoRA", "summary": "Both"}
 
     @pytest.mark.asyncio
-    @patch("forge.graph.discovery.nim_client.classify_json", new_callable=AsyncMock)
-    @patch("forge.graph.discovery.qdrant_client.search_vectors")
-    @patch("forge.graph.discovery.embeddings.get_embedding", new_callable=AsyncMock)
-    async def test_successful_discovery(self, mock_embed, mock_search, mock_classify):
-        """Successful discovery returns relationship dict."""
-        mock_embed.return_value = [0.1] * 384
-        mock_search.side_effect = [
-            [{"text": "Alice on ML", "score": 0.9}],
-            [{"text": "Bob on ML", "score": 0.8}],
-        ]
-        mock_classify.return_value = {
-            "relationship": "agrees",
-            "confidence": 0.85,
-            "summary": "Both support transformers",
+    async def test_successful_discovery(self):
+        result, classify = await _discover(self.REPLY)
+
+        assert result == {
+            "expert_a": "alice", "expert_b": "bob", "topic": "LoRA",
+            "relationship": "agrees", "confidence": 0.85, "summary": "Both",
+            "similarity": 0.8,
         }
+        prompt = classify.call_args.args[0]
+        assert "Alice on LoRA" in prompt and "Bob on LoRA" in prompt
 
-        result = await discover_pair("alice", "bob", "machine learning")
+    @pytest.mark.asyncio
+    async def test_no_shared_topic_skips_the_model(self):
+        result, classify = await _discover(self.REPLY, passages=None)
+        assert result is None
+        classify.assert_not_called()
 
+    @pytest.mark.asyncio
+    async def test_at_confidence_floor(self):
+        result, _ = await _discover({**self.REPLY, "confidence": discovery.DISCOVERY_CONFIDENCE_FLOOR})
         assert result is not None
-        assert result["expert_a"] == "alice"
-        assert result["expert_b"] == "bob"
-        assert result["topic"] == "machine learning"
-        assert result["relationship"] == "agrees"
-        assert result["confidence"] == 0.85
 
+    @pytest.mark.parametrize("reply", [
+        None,
+        {"relationship": "agrees", "confidence": 0.1},
+        {"relationship": "agrees"},
+        {"relationship": "agrees", "confidence": "0.9"},
+        {"relationship": "agrees", "confidence": True},
+        {"relationship": "agrees", "confidence": 7},
+        {"relationship": "unrelated", "confidence": 0.9},
+        {"relationship": "loves", "confidence": 0.9},
+        {"relationship": ["agrees"], "confidence": 0.9},
+        {"confidence": 0.9},
+        ["agrees"],
+    ])
     @pytest.mark.asyncio
-    @patch("forge.graph.discovery.embeddings.get_embedding", new_callable=AsyncMock)
-    async def test_embedding_fails_returns_none(self, mock_embed):
-        """Failed topic embedding returns None."""
-        mock_embed.return_value = None
-
-        result = await discover_pair("alice", "bob", "topic")
+    async def test_unusable_model_output_is_discarded(self, reply):
+        result, _ = await _discover(reply)
         assert result is None
 
-    @pytest.mark.asyncio
-    @patch("forge.graph.discovery.qdrant_client.search_vectors")
-    @patch("forge.graph.discovery.embeddings.get_embedding", new_callable=AsyncMock)
-    async def test_no_chunks_for_expert_a(self, mock_embed, mock_search):
-        """No chunks for expert A returns None."""
-        mock_embed.return_value = [0.1] * 384
-        mock_search.side_effect = [
-            [],  # no chunks for alice
-            [{"text": "Bob stuff", "score": 0.8}],
-        ]
-
-        result = await discover_pair("alice", "bob", "topic")
-        assert result is None
-
-    @pytest.mark.asyncio
-    @patch("forge.graph.discovery.qdrant_client.search_vectors")
-    @patch("forge.graph.discovery.embeddings.get_embedding", new_callable=AsyncMock)
-    async def test_no_chunks_for_expert_b(self, mock_embed, mock_search):
-        """No chunks for expert B returns None."""
-        mock_embed.return_value = [0.1] * 384
-        mock_search.side_effect = [
-            [{"text": "Alice stuff", "score": 0.9}],
-            [],  # no chunks for bob
-        ]
-
-        result = await discover_pair("alice", "bob", "topic")
-        assert result is None
-
-    @pytest.mark.asyncio
-    @patch("forge.graph.discovery.nim_client.classify_json", new_callable=AsyncMock)
-    @patch("forge.graph.discovery.qdrant_client.search_vectors")
-    @patch("forge.graph.discovery.embeddings.get_embedding", new_callable=AsyncMock)
-    async def test_nim_fails_returns_none(self, mock_embed, mock_search, mock_classify):
-        """NIM classification failure returns None."""
-        mock_embed.return_value = [0.1] * 384
-        mock_search.side_effect = [
-            [{"text": "Alice on ML"}],
-            [{"text": "Bob on ML"}],
-        ]
-        mock_classify.return_value = None
-
-        result = await discover_pair("alice", "bob", "ML")
-        assert result is None
-
-    @pytest.mark.asyncio
-    @patch("forge.graph.discovery.nim_client.classify_json", new_callable=AsyncMock)
-    @patch("forge.graph.discovery.qdrant_client.search_vectors")
-    @patch("forge.graph.discovery.embeddings.get_embedding", new_callable=AsyncMock)
-    async def test_below_confidence_floor(self, mock_embed, mock_search, mock_classify):
-        """Confidence below floor returns None."""
-        mock_embed.return_value = [0.1] * 384
-        mock_search.side_effect = [
-            [{"text": "Alice on ML"}],
-            [{"text": "Bob on ML"}],
-        ]
-        mock_classify.return_value = {
-            "relationship": "agrees",
-            "confidence": 0.3,  # below default 0.6
-            "summary": "Weak agreement",
-        }
-
-        result = await discover_pair("alice", "bob", "ML")
-        assert result is None
-
-    @pytest.mark.asyncio
-    @patch("forge.graph.discovery.nim_client.classify_json", new_callable=AsyncMock)
-    @patch("forge.graph.discovery.qdrant_client.search_vectors")
-    @patch("forge.graph.discovery.embeddings.get_embedding", new_callable=AsyncMock)
-    async def test_at_confidence_floor(self, mock_embed, mock_search, mock_classify):
-        """Confidence exactly at floor passes."""
-        mock_embed.return_value = [0.1] * 384
-        mock_search.side_effect = [
-            [{"text": "Alice on ML"}],
-            [{"text": "Bob on ML"}],
-        ]
-        mock_classify.return_value = {
-            "relationship": "extends",
-            "confidence": 0.6,
-            "summary": "ok",
-        }
-
-        result = await discover_pair("alice", "bob", "ML")
-        assert result is not None
-        assert result["confidence"] == 0.6
-
-    @pytest.mark.asyncio
-    @patch("forge.graph.discovery.nim_client.classify_json", new_callable=AsyncMock)
-    @patch("forge.graph.discovery.qdrant_client.search_vectors")
-    @patch("forge.graph.discovery.embeddings.get_embedding", new_callable=AsyncMock)
-    async def test_missing_confidence_key(self, mock_embed, mock_search, mock_classify):
-        """Missing confidence key defaults to 0.0 which is below floor."""
-        mock_embed.return_value = [0.1] * 384
-        mock_search.side_effect = [
-            [{"text": "Alice on ML"}],
-            [{"text": "Bob on ML"}],
-        ]
-        mock_classify.return_value = {
-            "relationship": "agrees",
-            "summary": "no confidence field",
-        }
-
-        result = await discover_pair("alice", "bob", "ML")
-        assert result is None
-
-    @pytest.mark.asyncio
-    @patch("forge.graph.discovery.qdrant_client.search_vectors")
-    @patch("forge.graph.discovery.embeddings.get_embedding", new_callable=AsyncMock)
-    async def test_empty_text_in_chunks(self, mock_embed, mock_search):
-        """Chunks with empty text fields return None."""
-        mock_embed.return_value = [0.1] * 384
-        mock_search.side_effect = [
-            [{"text": ""}],
-            [{"text": "Bob stuff"}],
-        ]
-
-        result = await discover_pair("alice", "bob", "topic")
-        assert result is None
-
-    @pytest.mark.asyncio
-    @patch("forge.graph.discovery.nim_client.classify_json", new_callable=AsyncMock)
-    @patch("forge.graph.discovery.qdrant_client.search_vectors")
-    @patch("forge.graph.discovery.embeddings.get_embedding", new_callable=AsyncMock)
-    async def test_multiple_chunks_concatenated(self, mock_embed, mock_search, mock_classify):
-        """Multiple chunks per expert are concatenated."""
-        mock_embed.return_value = [0.1] * 384
-        mock_search.side_effect = [
-            [{"text": "Chunk A1"}, {"text": "Chunk A2"}],
-            [{"text": "Chunk B1"}],
-        ]
-        mock_classify.return_value = {
-            "relationship": "disagrees",
-            "confidence": 0.9,
-            "summary": "They disagree",
-        }
-
-        result = await discover_pair("alice", "bob", "topic")
-        assert result is not None
-        # Verify classify_json was called (meaning text was concatenated)
-        mock_classify.assert_called_once()
-
-    @pytest.mark.asyncio
-    @patch("forge.graph.discovery.nim_client.classify_json", new_callable=AsyncMock)
-    @patch("forge.graph.discovery.qdrant_client.search_vectors")
-    @patch("forge.graph.discovery.embeddings.get_embedding", new_callable=AsyncMock)
-    async def test_result_has_all_fields(self, mock_embed, mock_search, mock_classify):
-        """Result dict contains all expected keys."""
-        mock_embed.return_value = [0.1] * 384
-        mock_search.side_effect = [
-            [{"text": "Alice text"}],
-            [{"text": "Bob text"}],
-        ]
-        mock_classify.return_value = {
-            "relationship": "extends",
-            "confidence": 0.75,
-            "summary": "Bob extends Alice",
-        }
-
-        result = await discover_pair("alice", "bob", "AI")
-
-        assert set(result.keys()) == {
-            "expert_a", "expert_b", "topic",
-            "relationship", "confidence", "summary",
-        }
-
-    @pytest.mark.asyncio
-    @patch("forge.graph.discovery.nim_client.classify_json", new_callable=AsyncMock)
-    @patch("forge.graph.discovery.qdrant_client.search_vectors")
-    @patch("forge.graph.discovery.embeddings.get_embedding", new_callable=AsyncMock)
-    async def test_missing_relationship_defaults_unrelated(self, mock_embed, mock_search, mock_classify):
-        """Missing relationship key defaults to 'unrelated'."""
-        mock_embed.return_value = [0.1] * 384
-        mock_search.side_effect = [
-            [{"text": "Alice text"}],
-            [{"text": "Bob text"}],
-        ]
-        mock_classify.return_value = {
-            "confidence": 0.8,
-            "summary": "no rel field",
-        }
-
-        result = await discover_pair("alice", "bob", "AI")
-        assert result["relationship"] == "unrelated"
+    def test_prompt_names_the_three_relationships(self):
+        for label in ("agrees", "disagrees", "extends", "unrelated"):
+            assert label in CLASSIFICATION_PROMPT
 
 
 # ---------------------------------------------------------------------------
@@ -263,161 +127,25 @@ class TestDiscoverPair:
 
 
 class TestCreateEdgeFromDiscovery:
-    """Tests for create_edge_from_discovery."""
+    @pytest.mark.parametrize("label, edge_type", [
+        ("agrees", "agrees_with"),
+        ("disagrees", "contradicts"),
+        ("extends", "related_to"),
+    ])
+    def test_label_becomes_an_edge_type(self, engine, label, edge_type):
+        created = create_edge_from_discovery(engine, {
+            "expert_a": "alice", "expert_b": "bob", "topic": "ML",
+            "relationship": label, "confidence": 0.9, "summary": "s",
+        })
 
-    def test_creates_edge(self, engine):
-        """Edge is created in the graph from discovery result."""
-        discovery = {
-            "expert_a": "alice",
-            "expert_b": "bob",
-            "topic": "ML",
-            "relationship": "related_to",
-            "confidence": 0.85,
-            "summary": "They agree",
-        }
+        assert created is True
+        edge = engine.store.edges_df.iloc[0]
+        assert edge["edge_type"] == edge_type
+        assert "ML" in str(edge["metadata"]) and label in str(edge["metadata"])
 
-        create_edge_from_discovery(engine, discovery)
-
-        assert engine.edge_count() == 1
-
-    def test_edge_has_correct_type(self, engine):
-        """Created edge uses the relationship type."""
-        discovery = {
-            "expert_a": "alice",
-            "expert_b": "bob",
-            "topic": "AI",
-            "relationship": "related_to",
-            "confidence": 0.9,
-            "summary": "test",
-        }
-
-        create_edge_from_discovery(engine, discovery)
-
-        edges = engine.store.edges_df
-        assert len(edges) == 1
-        assert edges.iloc[0]["edge_type"] == "related_to"
-
-    def test_missing_summary_handled(self, engine):
-        """Discovery result without summary key does not crash."""
-        discovery = {
-            "expert_a": "alice",
-            "expert_b": "bob",
-            "topic": "AI",
-            "relationship": "related_to",
-            "confidence": 0.9,
-        }
-
-        # Should not raise
-        create_edge_from_discovery(engine, discovery)
-        assert engine.edge_count() == 1
-
-
-# ---------------------------------------------------------------------------
-# get_shared_topics
-# ---------------------------------------------------------------------------
-
-
-class TestGetSharedTopics:
-    """Tests for get_shared_topics."""
-
-    @patch("forge.graph.discovery.qdrant_client._post")
-    def test_shared_titles(self, mock_post):
-        """Returns titles that both experts have."""
-        def side_effect(url, **kwargs):
-            body = kwargs.get("json", {})
-            creator = body.get("filter", {}).get("must", [{}])[0].get("match", {}).get("value", "")
-            resp = MagicMock()
-            resp.raise_for_status.return_value = None
-            if creator == "alice":
-                resp.json.return_value = {
-                    "result": {
-                        "points": [
-                            {"payload": {"title": "Machine Learning"}},
-                            {"payload": {"title": "Deep Learning"}},
-                        ]
-                    }
-                }
-            else:
-                resp.json.return_value = {
-                    "result": {
-                        "points": [
-                            {"payload": {"title": "machine learning"}},
-                            {"payload": {"title": "Robotics"}},
-                        ]
-                    }
-                }
-            return resp
-
-        mock_post.side_effect = side_effect
-
-        topics = get_shared_topics("alice", "bob")
-        assert "machine learning" in topics
-
-    @patch("forge.graph.discovery.qdrant_client._post")
-    def test_no_shared_topics(self, mock_post):
-        """Returns empty list when no overlap."""
-        def side_effect(url, **kwargs):
-            body = kwargs.get("json", {})
-            creator = body.get("filter", {}).get("must", [{}])[0].get("match", {}).get("value", "")
-            resp = MagicMock()
-            resp.raise_for_status.return_value = None
-            if creator == "alice":
-                resp.json.return_value = {
-                    "result": {"points": [{"payload": {"title": "AI"}}]}
-                }
-            else:
-                resp.json.return_value = {
-                    "result": {"points": [{"payload": {"title": "Biology"}}]}
-                }
-            return resp
-
-        mock_post.side_effect = side_effect
-
-        topics = get_shared_topics("alice", "bob")
-        assert topics == []
-
-    @patch("forge.graph.discovery.qdrant_client._post")
-    def test_empty_titles_skipped(self, mock_post):
-        """Points with empty titles are skipped."""
-        resp = MagicMock()
-        resp.raise_for_status.return_value = None
-        resp.json.return_value = {
-            "result": {"points": [{"payload": {"title": ""}}, {"payload": {}}]}
-        }
-        mock_post.return_value = resp
-
-        topics = get_shared_topics("alice", "bob")
-        assert topics == []
-
-    @patch("forge.graph.discovery.qdrant_client._post")
-    def test_exception_returns_empty(self, mock_post):
-        """Exception during scroll returns empty list."""
-        mock_post.side_effect = RuntimeError("network error")
-
-        topics = get_shared_topics("alice", "bob")
-        assert topics == []
-
-
-class TestClassificationPrompt:
-    """Verify the prompt template."""
-
-    def test_prompt_has_placeholders(self):
-        """Prompt contains expected placeholders."""
-        assert "{topic}" in CLASSIFICATION_PROMPT
-        assert "{expert_a}" in CLASSIFICATION_PROMPT
-        assert "{expert_b}" in CLASSIFICATION_PROMPT
-        assert "{text_a}" in CLASSIFICATION_PROMPT
-        assert "{text_b}" in CLASSIFICATION_PROMPT
-
-    def test_prompt_formats_correctly(self):
-        """Prompt can be formatted without error."""
-        formatted = CLASSIFICATION_PROMPT.format(
-            topic="AI",
-            expert_a="Alice",
-            expert_b="Bob",
-            text_a="Alice says...",
-            text_b="Bob says...",
-        )
-        assert "Alice" in formatted
-        assert "Bob" in formatted
-        assert "AI" in formatted
+    def test_unknown_expert_creates_nothing(self, engine):
+        assert create_edge_from_discovery(engine, {
+            "expert_a": "alice", "expert_b": "nobody", "topic": "ML",
+            "relationship": "agrees", "confidence": 0.9,
+        }) is False
+        assert engine.edge_count() == 0
