@@ -6,6 +6,9 @@ FROM nvcr.io/nvidia/rapidsai/base:24.12-cuda12.5-py3.12
 
 WORKDIR /app
 
+# The RAPIDS base runs as the unprivileged "rapids" user; apt needs root.
+USER root
+
 # System deps — ffmpeg for media ingestion
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ffmpeg && \
@@ -18,8 +21,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Application code
 COPY . .
 
-# Create runtime directories
-RUN mkdir -p data/logs data/graph
+# Create runtime directories and hand the app back to the unprivileged user
+RUN mkdir -p data/logs data/graph && chown -R rapids:conda /app
+USER rapids
 
 EXPOSE 8090
 
