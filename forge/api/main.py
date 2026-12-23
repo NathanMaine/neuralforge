@@ -46,12 +46,28 @@ def get_guardrails_engine() -> GuardrailsEngine | None:
     return guardrails_engine
 
 
+def _show_own_log_messages() -> None:
+    """Print this package's progress messages.
+
+    uvicorn sets up only its own loggers, so without this every INFO line here
+    is dropped. A host that set up logging itself is left alone.
+    """
+    package = logging.getLogger("forge")
+    if package.handlers or logging.getLogger().handlers:
+        return
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    package.addHandler(handler)
+    package.setLevel(logging.INFO)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup / shutdown lifecycle for the NeuralForge application."""
     global graph_store, graph_engine, guardrails_engine
 
     # --- Startup ---
+    _show_own_log_messages()
     if config.BIND not in ("127.0.0.1", "::1", "localhost") and not config.API_KEY:
         raise RuntimeError(
             f"NEURALFORGE_BIND={config.BIND} opens the API to the network. "
