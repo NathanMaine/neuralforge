@@ -1,8 +1,10 @@
 # ─────────────────────────────────────────────────────────────
 # Triton Model Config: Reranker (Cross-Encoder)
 #
-# Export ONNX model and place at:
-#   triton/models/reranker/1/model.onnx
+# Kept outside triton/models: NeuralForge does not call a reranker yet, and
+# tritonserver exits at startup if a model directory has no model.
+# To serve one, export its ONNX model to triton/models/reranker/1/model.onnx
+# and move this file to triton/models/reranker/config.pbtxt.
 #
 # Input:  query-document pair (tokenized)
 # Output: relevance score (0.0 - 1.0)

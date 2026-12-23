@@ -42,3 +42,27 @@ def test_api_runs_a_single_worker_process():
 def test_the_unprivileged_user_owns_the_app_directory():
     # Graph files, logs and sources.json are written under /app at runtime.
     assert any("chown -R rapids:conda /app" in ln for ln in _dockerfile_instructions())
+
+
+def test_every_model_in_the_triton_repository_can_be_installed():
+    # tritonserver exits at startup if any model directory has no model, so only
+    # models that scripts/download_model.py installs may live there.
+    served = {p.name for p in (_ROOT / "triton" / "models").iterdir() if p.is_dir()}
+    assert served == {"embedding"}
+
+
+def test_documented_overrides_reach_the_api_container():
+    # Compose passes .env values through only where the service asks for them.
+    # An empty NEURALFORGE_ALLOWED_HOSTS would refuse every request, so each
+    # default here matches the one in forge/config.py.
+    env = _compose()["services"]["neuralforge"]["environment"]
+    defaults = {
+        "GUARDRAILS_ENABLED": "true",
+        "GUARDRAILS_TOPIC": "",
+        "RETRIEVAL_MIN_SCORE": "0.45",
+        "DISCOVERY_MIN_SIMILARITY": "0.65",
+        "NEURALFORGE_ALLOWED_HOSTS": "localhost,127.0.0.1,::1",
+    }
+    assert {name: env.get(name) for name in defaults} == {
+        name: f"${{{name}:-{value}}}" for name, value in defaults.items()
+    }
