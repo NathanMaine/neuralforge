@@ -8,6 +8,7 @@ import logging
 import uuid
 
 from forge.core import embeddings, qdrant_client
+from forge.core.sync import DataSync
 from forge.core.utils import now_iso
 
 logger = logging.getLogger(__name__)
@@ -81,4 +82,15 @@ async def ingest_chunks(
         "Upserted %d/%d chunks for %r (%s)",
         upserted, len(chunks), creator, title,
     )
+    if upserted:
+        _register_expert(creator, source_type)
     return upserted
+
+
+def _register_expert(creator: str, source_type: str) -> None:
+    """Record *creator* in the knowledge graph (no-op outside the running app)."""
+    from forge.api.main import get_graph_engine  # api imports this module
+
+    engine = get_graph_engine()
+    if engine is not None:
+        DataSync(engine).register_expert(creator, source_type)

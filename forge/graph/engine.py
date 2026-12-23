@@ -471,8 +471,8 @@ class GraphEngine:
 
     def add_expert(self, name: str, **metadata) -> Node:
         """Add an expert node. Returns existing if name already taken."""
-        existing = self.store.get_node_by_name(name)
-        if existing is not None and existing.node_type == NodeType.expert:
+        existing = self.get_expert(name)
+        if existing is not None:
             return existing
         return self.add_node(
             name=name,
@@ -482,10 +482,7 @@ class GraphEngine:
 
     def get_expert(self, name: str) -> Optional[Node]:
         """Get an expert node by name."""
-        node = self.store.get_node_by_name(name)
-        if node is not None and node.node_type == NodeType.expert:
-            return node
-        return None
+        return self.store.get_node_by_name(name, NodeType.expert)
 
     def get_all_experts(self) -> list[Node]:
         """Return all expert nodes."""

@@ -106,11 +106,20 @@ class DataSync:
                 return result
 
         # Step 4: Ensure expert node exists in graph
-        if not self.graph.has_expert(creator):
-            self.graph.add_expert(creator, source_type=source_type)
-            result["expert_created"] = True
+        result["expert_created"] = self.register_expert(creator, source_type)
 
         return result
+
+    def register_expert(self, creator: str, source_type: str = "document") -> bool:
+        """Ensure *creator* has an expert node, persisting it if newly created.
+
+        Returns ``True`` when a node was created.
+        """
+        if self.graph.has_expert(creator):
+            return False
+        self.graph.add_expert(creator, source_type=source_type)
+        self.graph.store.save()
+        return True
 
     # ------------------------------------------------------------------
     # Consistency checks

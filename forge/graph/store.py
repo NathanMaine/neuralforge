@@ -164,9 +164,13 @@ class GraphStore:
             return None
         return self._row_to_node(matches.iloc[0])
 
-    def get_node_by_name(self, name: str) -> Optional[Node]:
-        """Get a node by its exact name. Returns existing node to prevent duplicates."""
+    def get_node_by_name(
+        self, name: str, node_type: Optional[NodeType] = None
+    ) -> Optional[Node]:
+        """Get a node by its exact name, optionally restricted to one type."""
         mask = self.nodes_df["name"] == name
+        if node_type is not None:
+            mask = mask & (self.nodes_df["node_type"] == node_type.value)
         matches = self.nodes_df[mask]
         if matches.empty:
             return None
