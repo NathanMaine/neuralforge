@@ -1,91 +1,54 @@
 #!/usr/bin/env python3
-"""Rank experts by influence on a topic.
-
-Uses GPU-accelerated PageRank (via cuGraph) combined with topic-specific
-edge counting to produce authority rankings. The score reflects both
-structural importance in the knowledge graph and topical relevance.
+"""Rank experts on a topic by their graph connections.
 
 Usage:
-    python examples/influence_ranking.py --topic "quantization"
-    python examples/influence_ranking.py --topic "transformer architectures" --top 20
-    python examples/influence_ranking.py --topic "LoRA" --format json
+    python examples/influence_ranking.py --topic quantization
+    python examples/influence_ranking.py --topic LoRA --global-rank
 
-Requires: NeuralForge stack running (docker compose up -d)
+Requires a running NeuralForge API. Set NEURALFORGE_API_KEY if the server uses one.
 """
 import argparse
-import json
+import os
 import sys
 
 import httpx
 
 API = "http://localhost:8090"
+KEY = os.environ.get("NEURALFORGE_API_KEY", "")
+HEADERS = {"X-API-Key": KEY} if KEY else {}
 
 
-def get_rankings(topic: str, top: int = 10) -> dict:
-    """Fetch expert authority rankings for a topic."""
-    params = {"topic": topic, "limit": top}
-    resp = httpx.get(f"{API}/api/v1/graph/authority", params=params, timeout=30)
-    resp.raise_for_status()
-    return resp.json()
-
-
-def get_pagerank() -> dict:
-    """Fetch global PageRank scores."""
-    resp = httpx.get(f"{API}/api/v1/graph/pagerank", timeout=30)
+def get(path: str, **params) -> dict:
+    resp = httpx.get(f"{API}{path}", params=params, headers=HEADERS, timeout=60)
     resp.raise_for_status()
     return resp.json()
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Rank expert influence in NeuralForge")
+    global API
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--topic", "-t", required=True, help="Topic to rank experts on")
-    parser.add_argument("--top", type=int, default=10, help="Number of results (default: 10)")
-    parser.add_argument("--global-rank", action="store_true", help="Also show global PageRank")
-    parser.add_argument("--format", choices=["text", "json"], default="text", help="Output format")
+    parser.add_argument("--top", type=int, default=10, help="Number of results")
+    parser.add_argument("--global-rank", action="store_true", help="Also show PageRank")
     parser.add_argument("--api", default=API, help="NeuralForge API URL")
     args = parser.parse_args()
-
-    global API
     API = args.api
 
     try:
-        result = get_rankings(args.topic, args.top)
-        rankings = result.get("rankings", [])
-
-        if args.format == "json":
-            print(json.dumps(result, indent=2))
-            return
-
+        rankings = get("/api/graph/experts-for", topic=args.topic)["rankings"][:args.top]
         if not rankings:
-            print(f"No expert rankings found for topic: {args.topic}")
-            print("Tip: Ingest experts who cover this topic, then run discovery.")
-            return
-
-        print(f"\nExpert Authority Rankings: \"{args.topic}\"\n")
-        print(f"  {'Rank':<6} {'Expert':<30} {'Score':<12} {'Edges':<8}")
-        print(f"  {'----':<6} {'------':<30} {'-----':<12} {'-----':<8}")
-
-        for i, r in enumerate(rankings, 1):
-            name = r.get("expert_name", "unknown")
-            score = r.get("score", 0.0)
-            edges = r.get("edge_count", 0)
-            print(f"  {i:<6} {name:<30} {score:<12.6f} {edges:<8}")
-
+            print(f"No experts are connected to: {args.topic}")
+        for place, entry in enumerate(rankings, 1):
+            print(f"{place:<4} {entry['expert_name']:<30} {entry['score']:.4f} ({entry['edge_count']} edges)")
         if args.global_rank:
-            print("\n--- Global PageRank ---\n")
-            pr_result = get_pagerank()
-            scores = pr_result.get("scores", {})
-            sorted_scores = sorted(scores.items(), key=lambda x: x[1], reverse=True)
-            for node_id, score in sorted_scores[:args.top]:
-                name = pr_result.get("names", {}).get(node_id, node_id)
-                print(f"  {name:<40} {score:.6f}")
-
+            print("\nPageRank across the whole graph:")
+            for entry in get("/api/graph/pagerank")["pagerank"][:args.top]:
+                print(f"  {entry['name']:<40} {entry['score']:.6f}")
     except httpx.ConnectError:
-        print(f"Error: Cannot connect to NeuralForge at {API}", file=sys.stderr)
-        print("Make sure the stack is running: docker compose up -d", file=sys.stderr)
+        print(f"Error: cannot connect to NeuralForge at {API}", file=sys.stderr)
         sys.exit(1)
     except httpx.HTTPStatusError as e:
-        print(f"Error: {e.response.status_code} — {e.response.text}", file=sys.stderr)
+        print(f"Error: {e.response.status_code} {e.response.text}", file=sys.stderr)
         sys.exit(1)
 
 

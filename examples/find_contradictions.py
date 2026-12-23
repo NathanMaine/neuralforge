@@ -1,94 +1,58 @@
 #!/usr/bin/env python3
-"""Find where experts disagree in your NeuralForge knowledge base.
-
-Queries the knowledge graph for contradiction and incompatibility edges,
-surfacing places where ingested experts hold opposing views. This is one
-of NeuralForge's most powerful features — instead of hiding disagreements,
-it makes them visible and traceable.
+"""List where the knowledge graph records disagreement.
 
 Usage:
     python examples/find_contradictions.py
-    python examples/find_contradictions.py --topic "quantization"
-    python examples/find_contradictions.py --topic "fine-tuning" --format json
+    python examples/find_contradictions.py --topic quantization
 
-Requires: NeuralForge stack running (docker compose up -d)
+Requires a running NeuralForge API. Set NEURALFORGE_API_KEY if the server uses one.
 """
 import argparse
-import json
+import os
 import sys
 
 import httpx
 
 API = "http://localhost:8090"
+KEY = os.environ.get("NEURALFORGE_API_KEY", "")
+HEADERS = {"X-API-Key": KEY} if KEY else {}
 
 
-def find_contradictions(topic: str | None = None) -> dict:
-    """Query the graph for contradictions."""
-    params = {}
-    if topic:
-        params["topic"] = topic
-
-    resp = httpx.get(f"{API}/api/v1/graph/contradictions", params=params, timeout=30)
+def get(path: str, **params) -> dict:
+    resp = httpx.get(f"{API}{path}", params=params, headers=HEADERS, timeout=60)
     resp.raise_for_status()
     return resp.json()
 
 
+def describe(edge: dict) -> str:
+    source = get(f"/api/graph/nodes/{edge['source_id']}")
+    target = get(f"/api/graph/nodes/{edge['target_id']}")
+    name = lambda node: node.get("node", node)["name"]
+    return f"{name(source)} --[{edge['edge_type']}]--> {name(target)}"
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Find expert disagreements in NeuralForge")
-    parser.add_argument("--topic", "-t", help="Filter contradictions by topic")
-    parser.add_argument("--format", choices=["text", "json"], default="text", help="Output format")
+    global API
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--topic", "-t", help="Filter by topic")
     parser.add_argument("--api", default=API, help="NeuralForge API URL")
     args = parser.parse_args()
-
-    global API
     API = args.api
 
     try:
-        result = find_contradictions(args.topic)
-        contradictions = result.get("contradictions", [])
-
-        if args.format == "json":
-            print(json.dumps(result, indent=2))
-            return
-
-        if not contradictions:
-            if args.topic:
-                print(f"No contradictions found for topic: {args.topic}")
-            else:
-                print("No contradictions found in the knowledge graph.")
-            print("Tip: Ingest multiple experts on overlapping topics to discover disagreements.")
-            return
-
-        topic_label = f" on '{args.topic}'" if args.topic else ""
-        print(f"\nFound {len(contradictions)} contradiction(s){topic_label}:\n")
-
-        for i, c in enumerate(contradictions, 1):
-            edge_a = c.get("edge_a", {})
-            edge_b = c.get("edge_b", {})
-            explanation = c.get("explanation", "")
-
-            src_a = edge_a.get("source_name", edge_a.get("source_id", "?"))
-            tgt_a = edge_a.get("target_name", edge_a.get("target_id", "?"))
-            type_a = edge_a.get("edge_type", "?")
-
-            src_b = edge_b.get("source_name", edge_b.get("source_id", "?"))
-            tgt_b = edge_b.get("target_name", edge_b.get("target_id", "?"))
-            type_b = edge_b.get("edge_type", "?")
-
-            print(f"  {i}. {explanation}")
-            print(f"     Edge A: {src_a} --[{type_a}]--> {tgt_a}")
-            print(f"     Edge B: {src_b} --[{type_b}]--> {tgt_b}")
-            conf = edge_a.get("confidence", 0)
-            if conf:
-                print(f"     Confidence: {conf:.2f}")
-            print()
-
+        params = {"topic": args.topic} if args.topic else {}
+        found = get("/api/graph/contradictions", **params)["contradictions"]
+        if not found:
+            print("No contradictions recorded.")
+        for number, item in enumerate(found, 1):
+            print(f"{number}. {item['explanation']}")
+            print(f"   {describe(item['edge_a'])}")
+            print(f"   {describe(item['edge_b'])}")
     except httpx.ConnectError:
-        print(f"Error: Cannot connect to NeuralForge at {API}", file=sys.stderr)
-        print("Make sure the stack is running: docker compose up -d", file=sys.stderr)
+        print(f"Error: cannot connect to NeuralForge at {API}", file=sys.stderr)
         sys.exit(1)
     except httpx.HTTPStatusError as e:
-        print(f"Error: {e.response.status_code} — {e.response.text}", file=sys.stderr)
+        print(f"Error: {e.response.status_code} {e.response.text}", file=sys.stderr)
         sys.exit(1)
 
 

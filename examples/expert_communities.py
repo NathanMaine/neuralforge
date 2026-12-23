@@ -1,101 +1,52 @@
 #!/usr/bin/env python3
-"""Discover expert clusters in your NeuralForge knowledge graph.
-
-Runs the Louvain community detection algorithm (GPU-accelerated via
-cuGraph on NVIDIA hardware) to find natural clusters of experts who
-share topics, cite each other, or hold similar positions.
+"""Show clusters of connected experts and concepts.
 
 Usage:
     python examples/expert_communities.py
-    python examples/expert_communities.py --format json
     python examples/expert_communities.py --min-size 2
 
-Requires: NeuralForge stack running (docker compose up -d)
+Requires a running NeuralForge API. Set NEURALFORGE_API_KEY if the server uses one.
 """
 import argparse
-import json
+import os
 import sys
-from collections import defaultdict
 
 import httpx
 
 API = "http://localhost:8090"
+KEY = os.environ.get("NEURALFORGE_API_KEY", "")
+HEADERS = {"X-API-Key": KEY} if KEY else {}
 
 
-def get_communities() -> dict:
-    """Fetch community detection results from the graph API."""
-    resp = httpx.get(f"{API}/api/v1/graph/communities", timeout=30)
+def get(path: str, **params) -> dict:
+    resp = httpx.get(f"{API}{path}", params=params, headers=HEADERS, timeout=60)
     resp.raise_for_status()
     return resp.json()
 
 
-def get_experts() -> list[dict]:
-    """Fetch all expert nodes."""
-    resp = httpx.get(f"{API}/api/v1/experts", timeout=10)
-    resp.raise_for_status()
-    return resp.json().get("experts", [])
-
-
 def main():
-    parser = argparse.ArgumentParser(description="Discover expert communities in NeuralForge")
-    parser.add_argument("--min-size", type=int, default=1, help="Minimum community size to display")
-    parser.add_argument("--format", choices=["text", "json"], default="text", help="Output format")
+    global API
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--min-size", type=int, default=1, help="Smallest community to show")
     parser.add_argument("--api", default=API, help="NeuralForge API URL")
     args = parser.parse_args()
-
-    global API
     API = args.api
 
     try:
-        community_data = get_communities()
-        communities = community_data.get("communities", {})
-
-        if args.format == "json":
-            print(json.dumps(community_data, indent=2))
-            return
-
-        if not communities:
-            print("No communities detected.")
-            print("Tip: Ingest more experts with overlapping topics to enable community detection.")
-            return
-
-        # Group nodes by community
-        grouped: dict[int, list[str]] = defaultdict(list)
-        for node_id, community_id in communities.items():
-            grouped[community_id].append(node_id)
-
-        # Try to enrich with expert names
-        try:
-            experts = get_experts()
-            name_map = {e["expert_id"]: e["name"] for e in experts}
-        except Exception:
-            name_map = {}
-
-        # Sort communities by size (largest first)
-        sorted_communities = sorted(grouped.items(), key=lambda x: len(x[1]), reverse=True)
-
-        print(f"\nDetected {len(sorted_communities)} community/communities "
-              f"({sum(len(m) for m in grouped.values())} nodes total):\n")
-
-        for community_id, members in sorted_communities:
+        groups = get("/api/graph/communities")["communities"]
+        if not groups:
+            print("No communities yet. Ingest a few experts first.")
+        for community_id, members in sorted(groups.items(), key=lambda g: -len(g[1])):
             if len(members) < args.min_size:
                 continue
-
-            # Resolve names where possible
-            display_names = [name_map.get(m, m) for m in members]
-            display_names.sort()
-
-            print(f"  Community {community_id} ({len(members)} members):")
-            for name in display_names:
-                print(f"    - {name}")
-            print()
-
+            print(f"Community {community_id} ({len(members)} members):")
+            for member in sorted(members, key=lambda m: m["name"]):
+                print(f"  - {member['name']} ({member['node_type']})")
     except httpx.ConnectError:
-        print(f"Error: Cannot connect to NeuralForge at {API}", file=sys.stderr)
-        print("Make sure the stack is running: docker compose up -d", file=sys.stderr)
+        print(f"Error: cannot connect to NeuralForge at {API}", file=sys.stderr)
         sys.exit(1)
     except httpx.HTTPStatusError as e:
-        print(f"Error: {e.response.status_code} — {e.response.text}", file=sys.stderr)
+        print(f"Error: {e.response.status_code} {e.response.text}", file=sys.stderr)
         sys.exit(1)
 
 
