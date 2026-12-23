@@ -7,7 +7,7 @@ Deep dive on system design, data flow, and component interactions.
 ## Design Principles
 
 1. **Data sovereignty** -- your knowledge never leaves your hardware
-2. **GPU-first** -- graph algorithms, embeddings and inference run on GPU
+2. **GPU-first** -- inference, embeddings and PageRank are built to run on GPU; graph traversal runs on CPU
 3. **Layered context** -- budget-aware retrieval assembles multi-layer context windows
 4. **Temporal graphs** -- every edge has valid-from/to timestamps for knowledge evolution tracking
 5. **Graceful degradation** -- cuGraph falls back to networkx, guardrails can be turned off
@@ -67,7 +67,7 @@ FastAPI application with:
 
 | Module | Responsibility |
 |:---|:---|
-| `engine.py` | GPU-accelerated graph operations (PageRank, Louvain, BFS, shortest path) |
+| `engine.py` | PageRank, Louvain and shortest path through cuGraph or networkx; BFS traversal in Python on CPU |
 | `store.py` | Parquet-backed graph persistence with full CRUD and temporal filtering |
 | `models.py` | Graph data models (Node, Edge, NodeType, EdgeType, Contradiction) |
 | `discovery.py` | Auto-discovery of expert relationships via NIM classification |

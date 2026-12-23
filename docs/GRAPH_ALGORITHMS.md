@@ -10,7 +10,9 @@ NeuralForge maintains a directed knowledge graph where:
 - **Nodes** represent experts, concepts, techniques, tools, datasets, models, papers, and institutions
 - **Edges** represent relationships (18 types) with temporal validity, confidence scores, and provenance
 
-Graph algorithms run on the GPU via cuGraph when available, with automatic networkx fallback for CPU-only environments.
+PageRank, community detection and shortest path call cuGraph when it is installed, and networkx otherwise. BFS traversal and the other graph lookups run in Python over the stored edges, on the CPU.
+
+The cuGraph path has not been run on hardware, and community detection and shortest path are not expected to work there yet.
 
 ---
 
@@ -121,7 +123,7 @@ communities = nx.community.louvain_communities(graph.to_undirected(), seed=42)
 
 ### What It Does
 
-Breadth-first search walks the graph from a starting node, visiting all reachable nodes up to a specified depth.
+Breadth-first search walks the graph from a starting node, visiting all reachable nodes up to a specified depth. It does not use cuGraph: it runs in Python over the stored edges, on the CPU.
 
 ### NeuralForge Use: Context Enrichment
 

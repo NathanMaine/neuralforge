@@ -10,9 +10,9 @@ Why each NVIDIA technology was chosen and what role it plays.
 |:---|:---|:---|
 | **NIM** | LLM inference (chat, classification, JSON generation) | Production-grade serving with TensorRT-LLM optimization. One container, one API. |
 | **TensorRT-LLM** | LLM optimization (inside NIM) | Automatic quantization, KV cache optimization. |
-| **Triton Inference Server** | Embeddings | Dynamic batching, GPU execution, model hot-swap. |
+| **Triton Inference Server** | Embeddings | Dynamic batching, GPU execution. |
 | **NeMo Guardrails** | Input and output safety rails | Programmable guardrails with Colang. PII mask, input check, attribution check. |
-| **RAPIDS cuGraph** | GPU-accelerated graph algorithms | PageRank and Louvain on GPU. |
+| **RAPIDS cuGraph** | GPU-accelerated graph algorithms | PageRank on GPU. |
 | **CUDA** | Foundation runtime | The API image is built on the RAPIDS base image with CUDA 12.5. |
 
 ---
@@ -103,7 +103,7 @@ Triton exits at startup if a directory under `triton/models/` has no model. A re
 |:---|:---|
 | Dynamic batching | Batches embedding requests (up to 64) for GPU efficiency |
 | TensorRT acceleration | FP16 inference for embeddings (configured, not yet tested on hardware) |
-| Model versioning | Hot-swap models without container restart |
+| Model versioning | Numbered version directories; restart Triton to load a changed model |
 | Health/metrics | Prometheus metrics on port 8003 |
 
 ### Installing the Model
@@ -155,7 +155,7 @@ cuGraph runs graph algorithms directly on the GPU.
 
 Graph traversal (BFS, "explore connections from any node") does not use cuGraph: it
 walks the stored edges in Python, on the CPU. The cuGraph path has not been run on
-hardware, and shortest path does not return real paths there yet.
+hardware, and community detection and shortest path are not expected to work there yet.
 
 ### Fallback
 

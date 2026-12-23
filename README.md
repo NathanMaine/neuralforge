@@ -209,9 +209,9 @@ Ranks experts who are linked to matching concept nodes, weighted by PageRank. Th
 
 ---
 
-## GPU Graph Algorithms
+## Graph Algorithms
 
-NeuralForge runs graph algorithms directly on the GPU via RAPIDS cuGraph, with automatic networkx fallback for CPU-only environments.
+With RAPIDS cuGraph installed, PageRank runs on the GPU; without it, on networkx. BFS traversal and temporal filtering run in Python over the stored edges, on the CPU. Community detection and shortest path also call cuGraph, but are not expected to work on the GPU yet. The GPU path has not been run on hardware.
 
 | Algorithm | What It Does | Use Case |
 |:---|:---|:---|
