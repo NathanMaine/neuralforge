@@ -197,7 +197,7 @@ delete that stack's data.
 
 ### Low VRAM
 - Reduce NIM shm_size in `docker-compose.yml`
-- Use a smaller NIM model (modify `NIM_MODEL` in `.env`)
+- Use a smaller NIM model (set both `NIM_IMAGE` and `NIM_MODEL` in `.env`)
 
 ---
 

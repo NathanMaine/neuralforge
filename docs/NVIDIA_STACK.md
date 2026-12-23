@@ -47,11 +47,16 @@ nim-llm:
 
 ### Swapping Models
 
-Change the NIM model in `.env`:
+Set both values in `.env`, then run `docker compose up -d`:
 
 ```
-NIM_MODEL=nvcr.io/nim/meta/llama-3.1-70b-instruct:latest
+NIM_IMAGE=nvcr.io/nim/meta/llama-3.1-70b-instruct:latest
+NIM_MODEL=meta/llama-3.1-70b-instruct
 ```
+
+`NIM_IMAGE` is the container to run. `NIM_MODEL` is the name the app asks it for,
+and must be one that `curl http://localhost:8000/v1/models` lists. If `NIM_MODEL`
+in an older `.env` still holds an image, the API refuses to start until you move it.
 
 Available NIM models: [NGC Catalog](https://catalog.ngc.nvidia.com/models?filters=nim)
 

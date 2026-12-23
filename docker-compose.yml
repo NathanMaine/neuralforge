@@ -31,6 +31,8 @@ services:
       - ./triton/models:/app/triton/models:ro
     environment:
       NIM_URL: http://nim-llm:8000
+      # The name the NIM serves; the image itself is NIM_IMAGE, below.
+      NIM_MODEL: ${NIM_MODEL:-meta/llama-3.1-8b-instruct}
       TRITON_URL: http://triton-embed:8000
       TRITON_GRPC_URL: triton-embed:8001
       QDRANT_URL: http://qdrant:6333
@@ -55,7 +57,7 @@ services:
 
   # ── NIM LLM (TensorRT-LLM) ──────────────────────────────
   nim-llm:
-    image: ${NIM_MODEL:-nvcr.io/nim/meta/llama-3.1-8b-instruct:latest}
+    image: ${NIM_IMAGE:-nvcr.io/nim/meta/llama-3.1-8b-instruct:latest}
     container_name: neuralforge-nim
     ports:
       - "127.0.0.1:8000:8000"

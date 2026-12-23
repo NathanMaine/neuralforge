@@ -1,6 +1,8 @@
 """Comprehensive tests for forge.config — 40+ tests covering all config values."""
+import asyncio
 import importlib
 import os
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -33,6 +35,24 @@ class TestNIMDefaults:
     def test_nim_model_env_override(self, monkeypatch):
         cfg = _reload_config(monkeypatch, {"NIM_MODEL": "nvidia/nemotron-70b"})
         assert cfg.NIM_MODEL == "nvidia/nemotron-70b"
+
+
+def test_startup_refuses_a_container_image_as_the_model_name(monkeypatch):
+    # NIM_MODEL used to hold the image, so an older .env still has one there.
+    from forge.api import main
+
+    monkeypatch.setattr(main.config, "NIM_MODEL",
+                        "nvcr.io/nim/meta/llama-3.1-8b-instruct:latest")
+    monkeypatch.setattr(main.config, "BIND", "127.0.0.1")
+    monkeypatch.setattr(main, "GraphStore",
+                        MagicMock(side_effect=AssertionError("startup went ahead")))
+
+    async def start():
+        async with main.lifespan(main.app):
+            pass
+
+    with pytest.raises(RuntimeError, match="NIM_IMAGE"):
+        asyncio.run(start())
 
 
 class TestTritonDefaults:

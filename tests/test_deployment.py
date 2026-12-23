@@ -59,6 +59,7 @@ def test_documented_overrides_reach_the_api_container():
     defaults = {
         "GUARDRAILS_ENABLED": "true",
         "GUARDRAILS_TOPIC": "",
+        "NIM_MODEL": "meta/llama-3.1-8b-instruct",
         "NIM_TIMEOUT": "120",
         "RETRIEVAL_MIN_SCORE": "0.45",
         "DISCOVERY_MIN_SIMILARITY": "0.65",
@@ -74,3 +75,16 @@ def test_compose_project_has_its_own_name():
     # stack on the same host can use that name too, and then "down -v" here
     # deletes its volumes.
     assert _compose().get("name") not in (None, "neuralforge")
+
+
+def test_the_nim_image_has_its_own_setting():
+    # One setting used to pick the NIM container image and also name the model
+    # the app asks for, so no single value suited both.
+    assert _compose()["services"]["nim-llm"]["image"].startswith("${NIM_IMAGE:-nvcr.io/")
+
+
+def test_env_example_sets_an_image_and_a_model_name():
+    lines = (_ROOT / ".env.example").read_text().splitlines()
+    values = dict(ln.split("=", 1) for ln in lines if ln and not ln.startswith("#"))
+    assert values.get("NIM_IMAGE", "").startswith("nvcr.io/")
+    assert values.get("NIM_MODEL") == "meta/llama-3.1-8b-instruct"
