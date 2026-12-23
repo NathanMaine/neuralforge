@@ -128,7 +128,8 @@ async def upload_document(
         embedded = doc.get("title", "")
         if embedded == Path(tmp_path).stem:
             embedded = ""
-        doc_title = title or embedded or Path(file.filename or "untitled").stem
+        # Titles and file names reach the model's context, so mask them too.
+        doc_title = scrub_pii(title or embedded or Path(file.filename or "untitled").stem)[0]
 
         if not doc_text.strip():
             raise HTTPException(status_code=400, detail="Document contains no extractable text")
@@ -146,7 +147,7 @@ async def upload_document(
             chunks=chunks,
             creator=creator,
             title=doc_title,
-            source=file.filename or "upload",
+            source=scrub_pii(file.filename or "upload")[0],
             source_type="document",
         )
         _require_stored(len(chunks), ingested)
@@ -240,8 +241,8 @@ async def upload_conversation(
     result = await mine_conversation(
         text=text,
         creator=creator,
-        title=title or file.filename or "conversation",
-        source=file.filename or "upload",
+        title=scrub_pii(title or file.filename or "conversation")[0],
+        source=scrub_pii(file.filename or "upload")[0],
         fmt=fmt,
     )
     chunk_count = result.get("chunks", 0)

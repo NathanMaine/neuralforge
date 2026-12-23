@@ -2,7 +2,7 @@
 import importlib.util
 import sys
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
@@ -38,10 +38,15 @@ def app_client(tmp_path):
         yield TestClient(app, base_url="http://localhost:8090")
 
 
-def _run(name: str, args: list[str], client: TestClient, monkeypatch):
+def _load(name: str):
     spec = importlib.util.spec_from_file_location(name, EXAMPLES / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+def _run(name: str, args: list[str], client: TestClient, monkeypatch):
+    module = _load(name)
     statuses: list[int] = []
 
     def send(method):
@@ -99,3 +104,14 @@ def test_example_sends_the_api_key(name, monkeypatch):
     spec.loader.exec_module(module)
 
     assert module.HEADERS == {"X-API-Key": "k3y"}
+
+
+def test_a_folder_that_fails_to_upload_exits_with_an_error(tmp_path, monkeypatch):
+    (tmp_path / "notes.txt").write_text("notes")
+    script = _load("ingest_documents")
+    refused = httpx.HTTPStatusError("no", request=MagicMock(), response=MagicMock(status_code=502))
+    monkeypatch.setattr(script, "upload", MagicMock(side_effect=refused))
+    monkeypatch.setattr(sys, "argv", ["x", "--folder", str(tmp_path), "--expert", "Ada"])
+    with pytest.raises(SystemExit) as stop:
+        script.main()
+    assert stop.value.code == 1

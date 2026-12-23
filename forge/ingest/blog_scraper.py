@@ -240,8 +240,11 @@ def _discover_crawl(base_url: str) -> list[str]:
 
         for link in links:
             # Make absolute
-            absolute = urljoin(base_url, link)
-            parsed = urlparse(absolute)
+            try:
+                absolute = urljoin(base_url, link)
+                parsed = urlparse(absolute)
+            except ValueError:
+                continue  # one unparsable link must not end discovery
 
             # Same domain only
             if parsed.netloc != parsed_base.netloc:

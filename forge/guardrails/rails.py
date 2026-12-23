@@ -74,7 +74,8 @@ class GuardrailsEngine:
         try:
             return await self._rails.check_async(messages, rail_types=[rail_type])
         except Exception as exc:
-            logger.error("%s rails could not run: %s", rail_type.value, exc)
+            # The message may quote the text being checked, so log only the type.
+            logger.error("%s rails could not run: %s", rail_type.value, type(exc).__name__)
             raise BackendUnavailable("guardrails") from exc
 
     # ------------------------------------------------------------------

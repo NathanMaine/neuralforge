@@ -67,6 +67,8 @@ def main():
                 print(f"  {path.name}: FAILED ({e.response.status_code})")
                 failed += 1
         print(f"Done: {stored} uploaded, {failed} failed")
+        if failed:
+            sys.exit(1)
     except httpx.ConnectError:
         print(f"Error: cannot connect to NeuralForge at {API}", file=sys.stderr)
         sys.exit(1)

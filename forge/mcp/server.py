@@ -3,6 +3,7 @@
 Implements the Model Context Protocol for NeuralForge, providing
 17+ tools for search, graph queries, context retrieval, and ingestion.
 """
+import json
 import logging
 import traceback
 from typing import Any, Optional
@@ -51,6 +52,15 @@ def _success_response(req_id: Any, result: Any) -> dict:
         "result": result,
         "id": req_id,
     }
+
+
+def _reports_error(result) -> bool:
+    """Tools report failures as a JSON object with an ``error`` key."""
+    try:
+        parsed = json.loads(result)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(parsed, dict) and "error" in parsed
 
 
 async def handle_request(request: dict) -> dict:
@@ -120,7 +130,7 @@ async def handle_request(request: dict) -> dict:
                 result = await handler(**tool_args)
                 return _success_response(req_id, {
                     "content": [{"type": "text", "text": str(result)}],
-                    "isError": False,
+                    "isError": _reports_error(result),
                 })
             except TypeError as exc:
                 return _error_response(

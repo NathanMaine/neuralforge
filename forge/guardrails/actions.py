@@ -6,6 +6,7 @@ or via the rails engine.
 """
 import logging
 import re
+from itertools import islice, takewhile
 from datetime import datetime, timezone
 
 from forge.ingest.pii_scrubber import scrub_pii
@@ -238,23 +239,34 @@ async def append_attribution_warning(text: str) -> str:
     )
 
 
+_HONORIFICS = {"Dr.", "Prof.", "Mr.", "Mrs.", "Ms.", "Mx."}
+# Honorifics, initials, words (with inner apostrophes or hyphens), punctuation.
+_TOKENS = re.compile(r"(?:Dr|Prof|Mr|Mrs|Ms|Mx)\.|\b[^\W\d_]\.|\w+(?:['\u2019\-]\w+)*|[^\w\s]")
+_CLAIM_VERBS = {"suggests", "recommends", "states", "argues", "claims", "notes", "explains"}
+
+
+def _capitalized(tokens) -> list[str]:
+    """The leading run of tokens that start with a capital letter."""
+    return list(takewhile(lambda token: token[0].isupper(), tokens))
+
+
 def _credited_names(text: str) -> list[str]:
     """Names the text attributes a claim to.
 
     The "<Name> argues" form needs two capitalized words, so that ordinary
     sentence openers are not mistaken for people.
     """
-    name = r"[A-Z][a-z]+(?: [A-Z][a-z]+)*"
-    credited = [(m, 1) for m in re.findall(rf"[Aa]ccording to ({name})", text)]
-    credited += [
-        (m, 2) for m in re.findall(
-            rf"({name})\s+(?:suggests|recommends|states|argues|claims|notes|explains)\b", text
-        )
-    ]
+    tokens = _TOKENS.findall(text)
+    credited = []
+    for i, token in enumerate(tokens):
+        if token.lower() == "according" and tokens[i + 1:i + 2] == ["to"]:
+            credited.append((_capitalized(islice(tokens, i + 2, None)), 1))
+        elif token in _CLAIM_VERBS:
+            before = (tokens[j] for j in range(i - 1, -1, -1))
+            credited.append((_capitalized(before)[::-1], 2))
     names = []
-    for candidate, minimum in credited:
-        words = candidate.split()
-        while words and words[0] in _OPENERS:
+    for words, minimum in credited:
+        while words and (words[0] in _OPENERS or words[0] in _HONORIFICS):
             words = words[1:]
         if len(words) >= minimum:
             names.append(" ".join(words))

@@ -8,7 +8,6 @@ the port is published, the client must also be on this machine.  In all cases
 a browser may not write from another origin.
 """
 import base64
-import binascii
 import hmac
 import ipaddress
 from urllib.parse import urlsplit
@@ -33,9 +32,17 @@ def _presented_key(headers: Headers) -> str:
         # Lets a browser prompt for the key; the user name is ignored.
         try:
             return base64.b64decode(value, validate=True).decode().partition(":")[2]
-        except (binascii.Error, UnicodeDecodeError):
+        except ValueError:  # bad base64 or not UTF-8
             return ""
     return ""
+
+
+def _split(url: str):
+    """``urlsplit`` that returns *None* for a value it cannot parse."""
+    try:
+        return urlsplit(url)
+    except ValueError:
+        return None
 
 
 def _is_remote(client) -> bool:
@@ -67,7 +74,7 @@ class AccessMiddleware:
         host = headers.get("host", "")
 
         origin = headers.get("origin")
-        if origin and scope["method"] not in _READ_METHODS and urlsplit(origin).netloc != host:
+        if origin and scope["method"] not in _READ_METHODS and getattr(_split(origin), "netloc", None) != host:
             return JSONResponse({"detail": "Cross-origin request refused"}, status_code=403)
 
         if config.API_KEY:
@@ -78,7 +85,7 @@ class AccessMiddleware:
                     status_code=401,
                     headers={"WWW-Authenticate": 'Basic realm="NeuralForge"'},
                 )
-        elif urlsplit(f"//{host}").hostname not in config.ALLOWED_HOSTS or (
+        elif getattr(_split(f"//{host}"), "hostname", None) not in config.ALLOWED_HOSTS or (
             not config.BIND_DECLARED and _is_remote(scope.get("client"))
         ):
             return JSONResponse(
