@@ -24,6 +24,12 @@ def _body(response: httpx.Response, status: int = 200) -> dict:
     return response.json()
 
 
+def gives_the_temperature(answer: str, name: str) -> bool:
+    """True if *answer* has the number that only the uploaded document gives."""
+    # The random tag in the document's name can contain the same digits.
+    return "31" in answer.lower().replace(name.removeprefix("smoke-"), "")
+
+
 def run(client: httpx.Client) -> int:
     """Run every check against *client*; return the number that failed."""
     name = f"smoke-{uuid.uuid4().hex[:8]}"
@@ -95,7 +101,7 @@ def run(client: httpx.Client) -> int:
         source = body.get("neuralforge_provenance", {})
         assert source.get("context_injected"), f"no context given to the model: {source}"
         assert name in source.get("experts_referenced", []), source
-        assert "31" in text, f"answer does not use the document: {text[:200]}"
+        assert gives_the_temperature(text, name), f"answer does not use the document: {text[:200]}"
         return text.strip()[:100]
 
     def injection():
