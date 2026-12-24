@@ -6,9 +6,13 @@ based on file extension.
 """
 import csv
 import html
+import importlib.util
 import io
+import json
 import logging
 import os
+import subprocess
+import sys
 import threading
 import zipfile
 from pathlib import Path
@@ -20,19 +24,6 @@ logger = logging.getLogger(__name__)
 
 # Parsing a PDF can take hundreds of megabytes, so uploads take turns.
 _PDF_LOCK = threading.Lock()
-# pypdf's warnings quote objects out of the file, unescaped. Failures are
-# reported by this module instead.
-logging.getLogger("pypdf").setLevel(logging.CRITICAL)
-
-# Annotation flags for what is not shown on screen: Hidden and NoView.
-_NOT_SHOWN = 2 | 32
-# Pages can share one list of annotations, so a small file can ask for billions.
-_MAX_ANNOTATIONS = 100_000
-_INFO_KEYS = {
-    "title": "/Title", "author": "/Author", "subject": "/Subject",
-    "keywords": "/Keywords", "creator": "/Creator", "producer": "/Producer",
-    "creationDate": "/CreationDate", "modDate": "/ModDate",
-}
 
 
 class DocumentTooLarge(ValueError):
@@ -41,6 +32,10 @@ class DocumentTooLarge(ValueError):
 
 class UnsupportedDocument(ValueError):
     """The file is packed in a way that cannot be unpacked safely."""
+
+
+class ReaderUnavailable(RuntimeError):
+    """The PDF reader process never got as far as the file."""
 
 
 def too_large() -> DocumentTooLarge:
@@ -65,45 +60,8 @@ def _read_part(archive, name: str) -> str:
     return data.decode("utf-8")
 
 
-def _inherited(field, key: str):
-    """A form field entry, which a widget may take from a parent field."""
-    for _ in range(10):  # fields nest a few deep; a loop must not spin
-        if key in field:
-            return field[key]
-        if "/Parent" not in field:
-            break
-        field = field["/Parent"]
-    return None
-
-
-def _typed_text(annotation) -> list[str]:
-    """Text a reader sees that is not in the page content: form values, notes."""
-    if int(annotation.get("/F", 0)) & _NOT_SHOWN:
-        return []
-    kind = annotation.get("/Subtype")
-    if kind == "/FreeText" and "/Contents" in annotation:
-        value = annotation["/Contents"]
-    elif kind == "/Widget" and _inherited(annotation, "/FT") in ("/Tx", "/Ch"):
-        value = _inherited(annotation, "/V")
-    else:
-        return []
-    values = value if isinstance(value, list) else [value]
-    return [v.strip() for v in values if isinstance(v, str) and v.strip()]
-
-
-def _pdf_info(reader) -> dict[str, str]:
-    info = reader.metadata or {}
-    found = {name: info[key] for name, key in _INFO_KEYS.items() if key in info}
-    # These are sent back as JSON, which refuses half characters.
-    return {
-        name: value.encode("utf-8", errors="replace").decode("utf-8")
-        for name, value in found.items()
-        if isinstance(value, str) and value
-    }
-
-
 def load_pdf(filepath: str) -> dict:
-    """Extract text from a PDF using pypdf.
+    """Extract text from a PDF using pypdf, in a separate process.
 
     Parameters
     ----------
@@ -121,66 +79,57 @@ def load_pdf(filepath: str) -> dict:
         If the file does not exist.
     ImportError
         If pypdf is not installed.
+    DocumentTooLarge
+        If the extracted text is over ``MAX_UPLOAD_MB``.
     UnsupportedDocument
-        If the file is damaged, needs a password or cannot be read safely.
+        If the file is damaged, needs a password, or takes more than
+        ``PDF_TIMEOUT_SECONDS`` or ``PDF_MAX_MEMORY_MB`` to read.
+    ReaderUnavailable
+        If the reader process fails before it reaches the file.
     """
     _check_exists(filepath)
-    try:
-        import pypdf
-    except ImportError:
+    if importlib.util.find_spec("pypdf") is None:
         raise ImportError("pypdf is required to load PDFs: pip install 'pypdf[crypto]'")
 
-    pages: list[str] = []
-    limit, size, annotations = config.MAX_UPLOAD_MB * 1024 * 1024, 0, 0
+    # The child must find this package whatever folder the app was started in.
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, [str(Path(__file__).resolve().parents[2]), env.get("PYTHONPATH")]))
+    command = [
+        sys.executable, "-m", "forge.ingest.pdf_worker", filepath,
+        str(config.MAX_UPLOAD_MB), str(config.PDF_MAX_MEMORY_MB),
+        str(config.PDF_TIMEOUT_SECONDS),
+    ]
     with _PDF_LOCK:
         try:
-            reader = pypdf.PdfReader(filepath)
-            # Many files are encrypted only to restrict printing or editing.
-            if reader.is_encrypted and not reader.decrypt(""):
-                raise UnsupportedDocument(
-                    "This PDF needs a password. Remove it and upload again."
-                )
-            for page in reader.pages:
-                parts = [page.extract_text().strip()]
-                references: list = page.annotations or []
-                annotations += len(references)
-                if annotations > _MAX_ANNOTATIONS:
-                    raise UnsupportedDocument(
-                        "This PDF has too many annotations to read safely."
-                    )
-                for reference in references:
-                    parts += _typed_text(reference.get_object())
-                text = "\n".join(part for part in parts if part)
-                if text:
-                    pages.append(text)
-                    # Pages can share one content stream, so stop as soon as
-                    # the text is too long instead of reading them all.
-                    size += len(text)
-                    if size > limit:
-                        raise too_large()
-            meta = _pdf_info(reader)
-        except (DocumentTooLarge, UnsupportedDocument):
-            raise
-        except pypdf.errors.LimitReachedError as exc:
+            # Its stderr is dropped: a parser's messages can quote the file.
+            done = subprocess.run(
+                command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                env=env, timeout=config.PDF_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired as exc:
+            logger.warning("Stopped reading a PDF after %s s", config.PDF_TIMEOUT_SECONDS)
             raise UnsupportedDocument(
-                "This PDF is too complex to read safely."
-            ) from exc
-        except Exception as exc:  # a damaged file can fail anywhere in pypdf
-            logger.warning("Could not read a PDF: %s", type(exc).__name__)
-            raise UnsupportedDocument(
-                "Could not read this PDF. It may be damaged."
+                "This PDF took too long to read. Split it, or raise PDF_TIMEOUT_SECONDS."
             ) from exc
 
-    return {
-        "text": "\n\n".join(pages),
-        "title": meta.get("title") or Path(filepath).stem,
-        "metadata": {
-            "format": "pdf",
-            "pages": len(pages),
-            "filepath": filepath,
-            **meta,
-        },
-    }
+    # The reader writes a blank line once it is ready for the file.
+    if not done.stdout.startswith(b"\n"):
+        logger.error(
+            "The PDF reader could not start (exit code %s). To see why, run: "
+            "python -m forge.ingest.pdf_worker FILE.pdf 100 4096 120", done.returncode)
+        raise ReaderUnavailable("The PDF reader could not start. See the server log.")
+    try:
+        result = json.loads(done.stdout)
+    except ValueError as exc:  # killed, or out of memory before it could answer
+        logger.warning("The PDF reader stopped with exit code %s", done.returncode)
+        raise UnsupportedDocument("This PDF is too complex to read safely.") from exc
+    if result.get("error") == "too_large":
+        raise too_large()
+    if result.get("error"):
+        logger.warning("Could not read a PDF: %s", result.get("cause") or result["detail"])
+        raise UnsupportedDocument(result["detail"])
+    return result
 
 
 def load_docx(filepath: str) -> dict:

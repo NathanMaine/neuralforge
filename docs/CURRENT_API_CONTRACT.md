@@ -132,7 +132,7 @@ Fields:
 
 Supported extensions are taken from `LOADERS` in [forge/ingest/document_loader.py](../forge/ingest/document_loader.py).
 
-A file over `MAX_UPLOAD_MB` (default 100), or one whose extracted text is longer than that, returns `413` and stores nothing. A DOCX packed with a compression method Word does not use returns `400`. `creator` and `title` are limited to 300 characters (`422`).
+A file over `MAX_UPLOAD_MB` (default 100), or one whose extracted text is longer than that, returns `413` and stores nothing. A DOCX packed with a compression method Word does not use returns `400`. A PDF that is damaged, needs a password, or takes more than `PDF_TIMEOUT_SECONDS` (default 120) or `PDF_MAX_MEMORY_MB` (default 4096, Linux only) to read returns `400`. If the PDF reader itself cannot start, the upload returns `503` and the log says why to look. The API refuses to start with `PDF_TIMEOUT_SECONDS` under 1 or `PDF_MAX_MEMORY_MB` under 512. `creator` and `title` are limited to 300 characters (`422`).
 
 Current behavior:
 

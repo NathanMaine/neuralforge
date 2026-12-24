@@ -37,6 +37,9 @@ RETRIEVAL_MIN_SCORE = float(os.environ.get("RETRIEVAL_MIN_SCORE", "0.45"))
 
 # Largest file the upload route accepts, and largest part a DOCX may unpack to.
 MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "100"))
+# A PDF is read in its own process, which is stopped past these limits.
+PDF_TIMEOUT_SECONDS = int(os.environ.get("PDF_TIMEOUT_SECONDS", "120"))
+PDF_MAX_MEMORY_MB = int(os.environ.get("PDF_MAX_MEMORY_MB", "4096"))
 
 # Data
 DATA_DIR = os.environ.get("DATA_DIR", "data")

@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from forge.core import nim_client
-from forge.ingest import blog_scraper, conversation_miner, document_loader
+from forge.ingest import blog_scraper, conversation_miner, document_loader, pdf_worker
 from forge.ingest.upserter import ingest_chunks
 
 _MB = 1024 * 1024
@@ -199,7 +199,7 @@ def test_a_pdf_over_the_limit_is_refused_without_reading_every_page(tmp_path, mo
 
     with patch("pypdf.PdfReader", return_value=reader):
         with pytest.raises(document_loader.DocumentTooLarge):
-            document_loader.load_document(str(path))
+            pdf_worker.extract_pdf(str(path))
 
     assert page.extract_text.call_count <= 3
 
@@ -215,7 +215,7 @@ def test_pages_sharing_a_huge_annotation_list_do_not_run_for_ever(tmp_path):
 
     with patch("pypdf.PdfReader", return_value=reader):
         with pytest.raises(document_loader.UnsupportedDocument, match="annotations"):
-            document_loader.load_document(str(path))
+            pdf_worker.extract_pdf(str(path))
 
     assert page.extract_text.call_count == 2
 

@@ -130,6 +130,11 @@ async def lifespan(app: FastAPI):
             "Move it to NIM_IMAGE and set NIM_MODEL to the model that image serves, "
             "for example meta/llama-3.1-8b-instruct."
         )
+    if config.PDF_TIMEOUT_SECONDS < 1:
+        raise RuntimeError("PDF_TIMEOUT_SECONDS must be at least 1.")
+    if config.PDF_MAX_MEMORY_MB < 512:
+        raise RuntimeError(
+            "PDF_MAX_MEMORY_MB must be at least 512: below that no PDF can be read.")
     logger.info("NeuralForge starting up...")
 
     # 1. Init graph store + engine

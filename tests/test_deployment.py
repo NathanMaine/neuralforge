@@ -135,6 +135,13 @@ def test_every_documented_app_setting_reaches_the_container():
     assert {name: environment.get(name) for name in wanted} == wanted
 
 
+def test_compose_passes_the_pdf_limits_to_the_app():
+    environment = _compose()["services"]["neuralforge"]["environment"]
+
+    assert environment["PDF_TIMEOUT_SECONDS"] == "${PDF_TIMEOUT_SECONDS:-120}"
+    assert environment["PDF_MAX_MEMORY_MB"] == "${PDF_MAX_MEMORY_MB:-4096}"
+
+
 def test_the_triton_image_can_be_changed_for_newer_gpus():
     # The 24.12 default has a TensorRT that does not support the DGX Spark's GPU.
     image = _compose()["services"]["triton-embed"]["image"]

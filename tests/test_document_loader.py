@@ -231,8 +231,9 @@ class TestLoadPdf:
         """PyMuPDF is AGPL or commercial, and this repository is Apache 2.0."""
         monkeypatch.setitem(sys.modules, "pymupdf", None)  # makes the import fail
         monkeypatch.setitem(sys.modules, "fitz", None)
+        from forge.ingest.pdf_worker import extract_pdf  # in process, so the block applies
 
-        assert load_pdf(_pdf(tmp_path / "a.pdf"))["text"] == "Body text"
+        assert extract_pdf(_pdf(tmp_path / "a.pdf"))["text"] == "Body text"
 
     def test_no_title_in_metadata_uses_the_file_name(self, tmp_path):
         assert load_pdf(_pdf(tmp_path / "document.pdf"))["title"] == "document"
@@ -286,12 +287,13 @@ class TestLoadPdf:
 
     def test_a_file_over_the_parser_limits_is_not_called_damaged(self, tmp_path):
         from pypdf.errors import LimitReachedError
+        from forge.ingest.pdf_worker import extract_pdf
 
         with patch("pypdf.PdfReader", side_effect=LimitReachedError("over")):
             with pytest.raises(UnsupportedDocument, match="too complex"):
-                load_pdf(_pdf(tmp_path / "big.pdf"))
+                extract_pdf("any.pdf")
 
-    def test_the_pdf_library_cannot_put_file_content_in_the_log(self, tmp_path, caplog):
+    def test_the_pdf_library_cannot_put_file_content_in_the_log(self, tmp_path, caplog, capfd):
         path = tmp_path / "offset.pdf"
         _pdf(path)
         data = path.read_bytes()
@@ -300,6 +302,7 @@ class TestLoadPdf:
 
         assert load_pdf(str(path))["text"] == "Body text"
         assert not [r for r in caplog.records if r.name.startswith("pypdf")]
+        assert "startxref" not in capfd.readouterr().err
 
 
 # ---------------------------------------------------------------------------

@@ -3,6 +3,7 @@ import asyncio
 import logging
 import os
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from datetime import datetime
 from typing import Optional
@@ -15,7 +16,7 @@ from forge.ingest.blog_scraper import add_source, load_sources, scrape_blog
 from forge.ingest.chunker import chunk_text
 from forge.ingest.conversation_miner import mine_conversation
 from forge.ingest.document_loader import (
-    LOADERS, DocumentTooLarge, UnsupportedDocument, load_document, too_large,
+    LOADERS, DocumentTooLarge, ReaderUnavailable, UnsupportedDocument, load_document, too_large,
 )
 from forge.ingest.pii_scrubber import scrub_pii
 from forge.ingest.upserter import MAX_NAME_CHARS, ingest_chunks
@@ -23,6 +24,10 @@ from forge.ingest.url_guard import BlockedURL, check_url
 
 router = APIRouter(prefix="/api/ingest", tags=["ingest"])
 logger = logging.getLogger(__name__)
+
+# PDFs wait for a thread of their own. Reading one can take minutes, and the
+# shared pool also serves search and chat.
+_PDF_READER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pdf-reader")
 
 # Auto-capture state
 _auto_capture_enabled = False
@@ -134,15 +139,20 @@ async def upload_document(
     with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
         tmp.write(content)
         tmp_path = tmp.name
+    del content  # an upload can wait for its turn without holding this
 
     try:
         # Load document
         try:
-            doc = await asyncio.to_thread(load_document, tmp_path)
+            executor = _PDF_READER if ext == ".pdf" else None  # None: the shared pool
+            doc = await asyncio.get_running_loop().run_in_executor(
+                executor, load_document, tmp_path)
         except DocumentTooLarge as exc:
             raise HTTPException(status_code=413, detail=str(exc))
         except UnsupportedDocument as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+        except ReaderUnavailable as exc:  # the server's fault, not the file's
+            raise HTTPException(status_code=503, detail=str(exc))
         doc_text = doc.get("text", "")
         # A loader with no embedded title falls back to the temp file's name.
         embedded = doc.get("title", "")

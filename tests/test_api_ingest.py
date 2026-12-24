@@ -1,5 +1,8 @@
 """Tests for forge.api.routes.ingest -- upload, scrape, auto-capture."""
+import gc
+import inspect
 import io
+import threading
 import zipfile
 import pytest
 from unittest.mock import patch, MagicMock, AsyncMock
@@ -301,3 +304,53 @@ def test_a_damaged_pdf_is_a_400_with_the_reason(client):
 
     assert response.status_code == 400
     assert "Could not read this PDF" in response.json()["detail"]
+
+
+def test_pdfs_queue_for_their_own_thread_not_the_shared_pool(client):
+    # Search and chat use the shared pool; slow PDFs must not fill it.
+    seen = []
+
+    def load(path):
+        seen.append(threading.current_thread().name)
+        return {"text": "Body text for the upload.", "title": "t", "metadata": {}}
+
+    with patch("forge.api.routes.ingest.load_document", load), \
+         patch("forge.api.routes.ingest.ingest_chunks",
+               new_callable=AsyncMock, return_value=1):
+        response = client.post("/api/ingest/documents",
+                               files={"file": ("a.pdf", b"%PDF-1.7")})
+
+    assert response.status_code == 200
+    assert seen[0].startswith("pdf-reader")
+
+
+def test_a_pdf_reader_that_cannot_start_gets_a_503(client):
+    from forge.ingest.document_loader import ReaderUnavailable
+
+    with patch("forge.api.routes.ingest.load_document",
+               side_effect=ReaderUnavailable("The PDF reader could not start.")):
+        response = client.post("/api/ingest/documents",
+                               files={"file": ("a.pdf", b"%PDF-1.4", "application/pdf")})
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "The PDF reader could not start."
+
+
+def test_a_waiting_upload_does_not_keep_its_bytes(client):
+    from forge.ingest.document_loader import UnsupportedDocument
+
+    size, held = 3_000_000, []
+
+    def fake_load(path):
+        uploads = [o for o in gc.get_objects()
+                   if inspect.iscoroutine(o) and o.cr_code.co_name == "upload_document"]
+        held.extend(isinstance(value, bytes) and len(value) == size
+                    for upload in uploads for value in upload.cr_frame.f_locals.values())
+        raise UnsupportedDocument("stop")
+
+    with patch("forge.api.routes.ingest.load_document", side_effect=fake_load):
+        client.post("/api/ingest/documents",
+                    files={"file": ("a.pdf", b"x" * size, "application/pdf")})
+
+    assert held, "the upload was not seen waiting"
+    assert not any(held)

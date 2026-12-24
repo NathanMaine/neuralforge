@@ -1,5 +1,6 @@
 """Gaps found by independent review of the remediation diff."""
 import asyncio
+import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -125,12 +126,12 @@ async def test_scheduled_scrape_reports_storage_failures():
 
 
 def test_pdfs_are_never_parsed_concurrently(tmp_path):
-    # Parsing is memory hungry, so one file at a time.
+    # Parsing is memory hungry, so one reader process at a time.
     pdf = tmp_path / "a.pdf"
     pdf.write_bytes(b"%PDF")
     active, peak, guard = 0, 0, threading.Lock()
 
-    def open_pdf(path):
+    def run_reader(command, **options):
         nonlocal active, peak
         with guard:
             active += 1
@@ -138,9 +139,9 @@ def test_pdfs_are_never_parsed_concurrently(tmp_path):
         time.sleep(0.05)
         with guard:
             active -= 1
-        return MagicMock(is_encrypted=False, metadata=None, pages=[])
+        return subprocess.CompletedProcess(command, 0, stdout=b'\n{"text": ""}')
 
-    with patch("pypdf.PdfReader", open_pdf):
+    with patch("subprocess.run", run_reader):
         with ThreadPoolExecutor(4) as pool:
             list(pool.map(load_pdf, [str(pdf)] * 4))
     assert peak == 1
