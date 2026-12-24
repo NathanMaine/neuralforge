@@ -14,6 +14,8 @@ services:
 
   qdrant:
     image: qdrant/qdrant:latest
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"  # no usage statistics leave the machine
     ports:
       - "127.0.0.1:${LOCAL_QDRANT_PORT-16333}:6333"
     volumes:

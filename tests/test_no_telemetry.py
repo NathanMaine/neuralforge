@@ -44,3 +44,10 @@ def test_a_guardrails_package_without_the_needed_api_is_an_error(tmp_path):
     )
     assert result.returncode != 0
     assert "nemoguardrails" in result.stderr
+
+
+def test_qdrant_is_told_not_to_report_usage():
+    # Qdrant sends usage statistics home unless it is told not to.
+    for name in ("docker-compose.yml", "docker-compose.local.yml"):
+        env = yaml.safe_load((ROOT / name).read_text())["services"]["qdrant"].get("environment", {})
+        assert env.get("QDRANT__TELEMETRY_DISABLED") == "true", name

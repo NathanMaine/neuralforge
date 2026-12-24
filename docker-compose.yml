@@ -135,6 +135,7 @@ services:
       - qdrant-data:/qdrant/storage
     environment:
       QDRANT__SERVICE__GRPC_PORT: 6334
+      QDRANT__TELEMETRY_DISABLED: "true"  # no usage statistics leave the machine
     healthcheck:
       # The qdrant image ships bash but neither curl nor wget.
       test:
