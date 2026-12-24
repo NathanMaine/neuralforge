@@ -9,6 +9,7 @@ from typing import Optional
 import httpx
 
 from forge.config import QDRANT_URL, QDRANT_COLLECTION
+from forge.core.errors import BackendUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,9 @@ def get_collection_info() -> Optional[dict]:
         logger.warning("Timeout fetching collection info from Qdrant")
         return None
     except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            # Reachable, nothing ingested yet.
+            return {"status": "missing"}
         logger.warning("Qdrant returned %s for collection info", exc.response.status_code)
         return None
     except Exception:
@@ -88,8 +92,8 @@ def get_status() -> str:
     """Return collection health as ``'green'``, ``'yellow'``, or ``'red'``.
 
     * ``green``  -- collection exists and is in status ``'green'``
-    * ``yellow`` -- collection exists but status is not ``'green'``
-    * ``red``    -- collection unreachable or missing
+    * ``yellow`` -- not yet created, or status is not ``'green'``
+    * ``red``    -- unreachable or returning errors
     """
     info = get_collection_info()
     if info is None:
@@ -137,11 +141,42 @@ def count_chunks_for_expert(creator: str) -> int:
         return 0
 
 
-def get_all_expert_names() -> list[str]:
+def sample_points(expert: str, limit: int) -> list[dict]:
+    """Return up to *limit* of *expert*'s passages as ``{text, vector}``.
+
+    Raises
+    ------
+    BackendUnavailable
+        If Qdrant cannot be reached.
+    """
+    payload = {
+        "limit": limit,
+        "with_payload": ["text"],
+        "with_vector": True,
+        "filter": {"must": [{"key": "creator", "match": {"value": expert}}]},
+    }
+    try:
+        resp = _post(f"/collections/{QDRANT_COLLECTION}/points/scroll", json=payload)
+        if resp.status_code == 404:
+            return []
+        resp.raise_for_status()
+        points = resp.json().get("result", {}).get("points", [])
+    except Exception as exc:
+        logger.warning("Failed to sample passages for %s: %s", expert, exc)
+        raise BackendUnavailable("vector database") from exc
+    return [
+        {"text": p["payload"]["text"], "vector": p["vector"]}
+        for p in points
+        if p.get("vector") and (p.get("payload") or {}).get("text")
+    ]
+
+
+def get_all_expert_names(strict: bool = False) -> list[str]:
     """Return a deduplicated, sorted list of all expert/creator names.
 
     Scrolls through *all* points in the collection, extracting the
-    ``creator`` payload field from each.  Returns an empty list on error.
+    ``creator`` payload field from each.  On an error it returns an empty
+    list, or raises :class:`BackendUnavailable` when *strict*.
     """
     experts: set[str] = set()
     offset: Optional[str | int] = None  # first call has no offset
@@ -173,15 +208,20 @@ def get_all_expert_names() -> list[str]:
             offset = next_offset
 
         return sorted(experts)
-    except httpx.TimeoutException:
+    except httpx.TimeoutException as exc:
         logger.warning("Timeout scrolling expert names from Qdrant")
-        return []
+        failure: Exception = exc
     except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            return []  # nothing ingested yet
         logger.warning("Qdrant returned %s scrolling expert names", exc.response.status_code)
-        return []
-    except Exception:
+        failure = exc
+    except Exception as exc:
         logger.exception("Unexpected error scrolling expert names")
-        return []
+        failure = exc
+    if strict:
+        raise BackendUnavailable("vector database") from failure
+    return []
 
 
 def search_vectors(
@@ -210,7 +250,12 @@ def search_vectors(
     -------
     list[dict]
         Each dict has keys: ``score``, ``expert``, ``title``, ``text``,
-        ``source``, ``chunk_index``.  Empty list on error.
+        ``source``, ``chunk_index``.  Empty list when nothing matches.
+
+    Raises
+    ------
+    BackendUnavailable
+        If Qdrant cannot be reached or returns an error other than 404.
     """
     must: list[dict] = list(must_filters) if must_filters else []
     should: list[dict] = list(should_filters) if should_filters else []
@@ -252,22 +297,43 @@ def search_vectors(
                 "chunk_index": p.get("chunk_index", 0),
             })
         return results
-    except httpx.TimeoutException:
+    except httpx.TimeoutException as exc:
         logger.warning("Timeout during vector search")
-        return []
+        raise BackendUnavailable("vector database") from exc
     except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404:
+            return []
         logger.warning("Qdrant returned %s during vector search", exc.response.status_code)
-        return []
-    except Exception:
+        raise BackendUnavailable("vector database") from exc
+    except Exception as exc:
         logger.exception("Unexpected error during vector search")
-        return []
+        raise BackendUnavailable("vector database") from exc
+
+
+def _create_collection(vector_size: int) -> bool:
+    """Create the configured collection. ``True`` if it exists afterwards."""
+    try:
+        resp = _put(
+            f"/collections/{QDRANT_COLLECTION}",
+            json={"vectors": {"size": vector_size, "distance": "Cosine"}},
+        )
+        if resp.status_code != 409:  # 409: another writer created it first
+            resp.raise_for_status()
+    except Exception:
+        logger.exception("Could not create Qdrant collection %r", QDRANT_COLLECTION)
+        return False
+    logger.info(
+        "Qdrant collection %r ready (vector size %d)", QDRANT_COLLECTION, vector_size
+    )
+    return True
 
 
 def upsert_points(points: list[dict]) -> int:
     """Upsert points into the collection in batches.
 
     Each point dict must have ``id``, ``vector``, and ``payload`` keys.
-    Points are sent in batches of :data:`_BATCH_SIZE` (100).
+    Points are sent in batches of :data:`_BATCH_SIZE` (100).  A missing
+    collection is created on first use, sized from the vectors themselves.
 
     Returns the total number of successfully upserted points.
     """
@@ -278,11 +344,11 @@ def upsert_points(points: list[dict]) -> int:
     for i in range(0, len(points), _BATCH_SIZE):
         batch = points[i : i + _BATCH_SIZE]
         payload = {"points": batch}
+        path = f"/collections/{QDRANT_COLLECTION}/points"
         try:
-            resp = _put(
-                f"/collections/{QDRANT_COLLECTION}/points",
-                json=payload,
-            )
+            resp = _put(path, json=payload, params={"wait": "true"})
+            if resp.status_code == 404 and _create_collection(len(batch[0]["vector"])):
+                resp = _put(path, json=payload, params={"wait": "true"})
             resp.raise_for_status()
             upserted += len(batch)
         except httpx.TimeoutException:

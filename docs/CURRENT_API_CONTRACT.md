@@ -1,8 +1,8 @@
 # NeuralForge Current API Contract
 
-Date: 2026-04-28
+Date: 2026-12-23
 
-This document records the API surface implemented in the local codebase at the time of analysis. It is intended to be the source of truth while README, examples, and older `/api/v1/*` references are corrected or compatibility aliases are added.
+This document records the API surface implemented in the codebase. `/api/v1/*` is not supported and has no aliases; the migration map at the end is for older clients.
 
 ## Source Of Truth
 
@@ -16,6 +16,27 @@ The route inventory below is derived from FastAPI route decorators in:
 - [forge/api/routes/proxy.py](../forge/api/routes/proxy.py)
 - [forge/api/routes/search.py](../forge/api/routes/search.py)
 - [forge/mcp/transport.py](../forge/mcp/transport.py)
+
+## Access Control
+
+Applies to every HTTP route except `/health`.
+
+| Server setting | Request | Result |
+|:---|:---|:---|
+| `NEURALFORGE_API_KEY` unset | `Host` is in `NEURALFORGE_ALLOWED_HOSTS` (default `localhost,127.0.0.1,::1`) | served |
+| `NEURALFORGE_API_KEY` unset | any other `Host` | `403` |
+| `NEURALFORGE_API_KEY` unset and `NEURALFORGE_BIND` unset | client is not on this machine | `403` |
+| key set | key in `X-API-Key`, `Authorization: Bearer`, or as the Basic password | served |
+| key set | missing or wrong key | `401` |
+| either | a non-read request whose `Origin` differs from `Host` | `403` |
+
+The app refuses to start when `NEURALFORGE_BIND` is not a loopback address and no key is set.
+
+Breaking changes for existing clients:
+
+- Docker ports are published on `127.0.0.1`. Set `NEURALFORGE_BIND=0.0.0.0` and a key to reach the API from another machine.
+- Reaching the API by another host name without a key now returns `403`.
+- Blog URLs that resolve to private, loopback or link-local addresses return `400`.
 
 ## Health And Static Routes
 
@@ -31,7 +52,7 @@ Purpose: reports app version and dependency status for Qdrant, graph, guardrails
 
 Implemented in: [forge/api/main.py](../forge/api/main.py)
 
-Known issue: top-level `status` currently returns `healthy` even when Qdrant reports red.
+`status` is `degraded` when Qdrant is unreachable. Before the first ingest the collection does not exist, and Qdrant reports `yellow`.
 
 ## Dashboard Routes
 
@@ -77,6 +98,8 @@ Returns:
 - Search results.
 - Layered context fields: `layer_0`, `layer_1`, `layer_2`, `layer_3`, `total_tokens`, `layers_used`, `experts_referenced`, and `assembled`.
 
+Returns `503` when the embedding service or Qdrant cannot be reached, rather than an empty result.
+
 Important distinction:
 
 - This endpoint returns search/context, not a generated answer.
@@ -85,6 +108,13 @@ Important distinction:
 ## Ingestion Routes
 
 All ingestion routes are mounted under `/api/ingest`.
+
+Failure semantics:
+
+- `502` when there was content to store and none of it was stored. Retrying is safe: point IDs derive from content, so a retry overwrites instead of duplicating.
+- A partial store returns `200`; the document, conversation and auto-capture routes report the shortfall in `failed` (chunks), and the blog route in `failed` (articles).
+- Once anything is stored, the creator is added to the graph as an expert node and persisted.
+- The Qdrant collection is created on first ingest, sized from the embedding, with cosine distance.
 
 ### `POST /api/ingest/documents`
 
@@ -102,6 +132,8 @@ Fields:
 
 Supported extensions are taken from `LOADERS` in [forge/ingest/document_loader.py](../forge/ingest/document_loader.py).
 
+A file over `MAX_UPLOAD_MB` (default 100), or one whose extracted text is longer than that, returns `413` and stores nothing. A DOCX packed with a compression method Word does not use returns `400`. A PDF that is damaged, needs a password, or takes more than `PDF_TIMEOUT_SECONDS` (default 120) or `PDF_MAX_MEMORY_MB` (default 4096, Linux only) to read returns `400`. If the PDF reader itself cannot start, the upload returns `503` and the log says why to look. The API refuses to start with `PDF_TIMEOUT_SECONDS` under 1 or `PDF_MAX_MEMORY_MB` under 512. `creator` and `title` are limited to 300 characters (`422`).
+
 Current behavior:
 
 - Saves upload to a temp file.
@@ -110,10 +142,6 @@ Current behavior:
 - Chunks text.
 - Calls `ingest_chunks()`.
 - Publishes an `ingest_complete` event.
-
-Known issue:
-
-- The route calls `ingest_chunks()` directly, so graph expert nodes may not be created unless sync is added.
 
 ### `POST /api/ingest/blog`
 
@@ -133,10 +161,9 @@ JSON body:
 }
 ```
 
-Known issue:
+The URL must be plain `http` or `https`, without credentials, and resolve to a public address, or the request returns `400`. Redirects and discovered links are checked the same way and are not fetched if they fail; if that leaves nothing to store, the request returns `502`.
 
-- The underlying scraper uses blocking `requests` and `time.sleep()` inside an async path.
-- The scraper ultimately calls `ingest_chunks()` directly.
+Returns `502` when nothing was stored and nothing was already stored, including when no article could be found or fetched. The response counts `unfetched` (the part of `skipped` that could not be fetched) and `failed`.
 
 ### `GET /api/ingest/sources`
 
@@ -176,6 +203,8 @@ Fields:
 - `title`: optional form field.
 - `fmt`: optional format override.
 
+Returns `400` when the file is empty or no messages can be parsed from it, `413` when it is over `MAX_UPLOAD_MB`, and `422` when `creator` or `title` is over 300 characters.
+
 Known issue:
 
 - Entity/edge extraction returns an edge count but does not persist graph edges.
@@ -199,9 +228,10 @@ JSON body:
 }
 ```
 
+Returns `413` when the message text, `title` and `source` together are over `MAX_UPLOAD_MB` (counted in characters), and `422` when `creator` is over 300 characters. A longer `title` is stored shortened to 300 characters, a longer `source` to 2000.
+
 Known issue:
 
-- Calls `ingest_chunks()` directly.
 - Stores process-local auto-capture stats only.
 
 ### `GET /api/ingest/auto-capture/status`
@@ -371,25 +401,34 @@ Implemented in: [forge/api/routes/proxy.py](../forge/api/routes/proxy.py)
 
 ### `POST /v1/chat/completions`
 
-Purpose: OpenAI-compatible chat completion route with automatic RAG context injection and optional guardrails.
+Purpose: OpenAI-compatible chat completion route with automatic RAG context injection and guardrails.
 
 Implemented in: [forge/api/routes/proxy.py](../forge/api/routes/proxy.py)
 
 Important behavior:
 
-- Extracts the last user message as the query.
-- Runs input guardrails when enabled.
-- Retrieves layered context.
-- Injects context as a system message after existing system messages.
+- Returns `400` if the body is not an object, or `messages` is not a list of objects whose `role`, when present, is a string.
+- Extracts the last user message as the query. With guardrails on, it must contain text, or the request returns `400`.
+- With guardrails on, returns `400` for content that is not a string or a list of `text`, `refusal` and `image_url` parts.
+- With guardrails on, masks personal data in user, assistant and tool messages, then runs the input check.
+- Retrieves layered context and injects it as a system message after existing system messages.
 - Calls NIM.
-- Runs output guardrails when enabled.
-- Adds `neuralforge_provenance` if experts were referenced.
+- Runs the output guardrail when enabled.
+- Adds `neuralforge_provenance` if experts were referenced or retrieval failed.
 
-Bypass behavior:
+Failures:
 
-- Header: `X-NeuralForge-Bypass: true`
-- Current behavior: skips RAG injection and guardrails.
-- Risk: should be constrained to local debug mode or authenticated internal use.
+| Status | When |
+|:---|:---|
+| `403` `guardrails_blocked` | A rail blocked the message or answer |
+| `502` `nim_unavailable` | The model could not be reached |
+| `503` `guardrails_unavailable` | A rail could not run |
+
+If retrieval fails, the model still answers without context. The response carries `neuralforge_provenance.retrieval_error` and, when streaming, the header `X-NeuralForge-Retrieval: unavailable`.
+
+Streaming: with guardrails on, the answer is checked first and sent as one chunk. With guardrails off, a failure before the first chunk returns `502`; a failure after it sends an `error` event and no `[DONE]`.
+
+Bypass: `X-NeuralForge-Bypass: true` skips retrieval and guardrails. Anyone who passes access control can send it.
 
 Minimal request:
 
@@ -432,9 +471,7 @@ Important tools:
 - `shortest_path`
 - `auto_capture_status`
 
-Known risk:
-
-- Mutation tools are available over `/mcp` without an authentication boundary in the current route layer.
+Access: `/mcp` is covered by the access control above. There is one shared key, so any caller that can read can also change the graph through the mutation tools.
 
 ## Stale Endpoint Migration Map
 
@@ -586,11 +623,6 @@ Current:
 GET /api/graph/contradictions
 ```
 
-## Contract Stabilization Recommendations
+## Keeping This Current
 
-1. Decide whether `/api/v1/*` will be supported.
-2. If yes, implement aliases and test them.
-3. If no, remove or update all stale references.
-4. Add route inventory tests.
-5. Add an example smoke test that exercises one endpoint from each major group.
-6. Keep this file updated whenever route behavior changes.
+`tests/test_examples.py` runs each example script against the real routes. Update this file whenever route behavior changes.

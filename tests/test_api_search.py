@@ -180,23 +180,103 @@ class TestKeywordExtraction:
         assert all(len(k) >= 4 for k in keywords) or keywords == []
 
 
+def _hit(name, score, text):
+    return {"expert": name, "score": score, "text": text, "title": name,
+            "source": name, "chunk_index": 0}
+
+
+class TestKeywordRanking:
+    QUESTION = ("Under DFARS 252.204-7012, how long must a contractor preserve "
+                "images of affected systems?")
+
+    def test_every_meaningful_word_of_a_question_counts(self):
+        from forge.api.routes.search import _extract_keywords
+
+        keywords = _extract_keywords(self.QUESTION)
+
+        assert {"preserve", "images", "affected", "systems"} <= set(keywords)
+        assert "cui" in _extract_keywords("what is CUI")
+
+    def test_punctuation_does_not_hide_a_match(self):
+        from forge.api.routes.search import rank_by_keywords
+
+        hits = [_hit("nearest", 0.6, "Visitors are escorted."),
+                _hit("second", 0.5, "Media is sanitized."),
+                _hit("match", 0.4, "Keep the images, then report.")]
+
+        ranked = rank_by_keywords(hits, "images")
+
+        assert [h["expert"] for h in ranked] == ["nearest", "match", "second"]
+
+    def test_the_closest_passages_cannot_be_pushed_out_by_a_common_word(self):
+        # A question worded unlike its answer shares no word with it, while
+        # many weaker passages share a common one.
+        from forge.api.routes.search import rank_by_keywords
+
+        answer = [_hit("answer", 0.92, "Screen locking engages after 15 minutes.")]
+        others = [_hit(f"other{i}", 0.6, "Users must sign the form.") for i in range(29)]
+
+        ranked = rank_by_keywords(
+            answer + others, "How long until a workstation must secure itself?")
+
+        assert ranked[0]["expert"] == "answer"
+
+    def test_the_five_nearest_and_the_best_word_match_reach_the_top_ten(self):
+        from forge.api.routes.search import rank_by_keywords
+
+        near = [_hit(f"near{i}", 0.9 - i / 100, "Users must sign the form.")
+                for i in range(29)]
+        far = [_hit("exact", 0.3, "Preserve images of affected systems.")]
+
+        top = [h["expert"] for h in rank_by_keywords(
+            near + far, "must a contractor preserve images of affected systems")][:10]
+
+        assert set(top) >= {"near0", "near1", "near2", "near3", "near4", "exact"}
+
+    def test_each_word_match_takes_its_turn(self):
+        from forge.api.routes.search import rank_by_keywords
+
+        near = [_hit(f"near{i}", 0.9 - i / 100, "Users must sign the form.")
+                for i in range(20)]
+        far = [_hit("first", 0.3, "Preserve images of affected systems."),
+               _hit("second", 0.2, "Keep the images.")]
+
+        ranked = rank_by_keywords(near + far, "preserve images")
+
+        assert [h["expert"] for h in ranked][:4] == ["near0", "first", "near1", "second"]
+
+    def test_a_long_preamble_does_not_hide_the_question(self):
+        from forge.api.routes.search import _extract_keywords
+
+        preamble = " ".join(f"word{i}" for i in range(100)) + " form " * 300
+
+        keywords = _extract_keywords(preamble + " how long to preserve images?")
+
+        assert {"preserve", "images"} <= set(keywords)
+
+    def test_passages_without_any_word_are_left_in_place(self):
+        from forge.api.routes.search import rank_by_keywords
+
+        hits = [_hit("a", 0.6, "....."), _hit("b", 0.5, "-----")]
+
+        assert rank_by_keywords(hits, "preserve images") == hits
+
+
 class TestSearchEmbeddingFailure:
-    def test_search_with_embedding_failure_returns_empty_results(self, client):
-        """When embedding returns None, search results should be empty."""
+    def test_search_with_embedding_failure_is_503(self, client):
+        """A failed embedding is an outage, not an empty result."""
         with patch("forge.layers.engine.get_context", new_callable=AsyncMock, return_value=_mock_context()), \
              patch("forge.core.embeddings.get_embedding", new_callable=AsyncMock, return_value=None), \
              patch("forge.core.qdrant_client.search_vectors", return_value=[]):
             resp = client.get("/api/search?q=machine+learning")
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["results"] == []
+        assert resp.status_code == 503
 
-    def test_search_bm25_skipped_when_embedding_fails(self, client):
-        """BM25 scoring is skipped gracefully when embedding returns None."""
+    def test_search_bm25_path_also_reports_embedding_failure(self, client):
+        """The keyword-boost path reports the outage too."""
         with patch("forge.layers.engine.get_context", new_callable=AsyncMock, return_value=_mock_context()), \
              patch("forge.core.embeddings.get_embedding", new_callable=AsyncMock, return_value=None):
             resp = client.get("/api/search?q=deep+learning+neural+networks")
-        assert resp.status_code == 200
+        assert resp.status_code == 503
 
 
 class TestSearchBM25ImportFailure:

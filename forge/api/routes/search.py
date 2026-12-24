@@ -1,9 +1,10 @@
 """Search API route with layered context + BM25 keyword boost."""
+import asyncio
 import logging
 import re
 from typing import Optional
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 
 from forge.config import (
     BM25_MAX_KEYWORDS,
@@ -11,6 +12,7 @@ from forge.config import (
     SEARCH_CANDIDATE_MULTIPLIER,
     SEARCH_DEFAULT_LIMIT,
 )
+from forge.core.errors import BackendUnavailable
 
 router = APIRouter(prefix="/api", tags=["search"])
 logger = logging.getLogger(__name__)
@@ -41,7 +43,38 @@ def _extract_keywords(query: str) -> list[str]:
         w for w in words
         if len(w) >= BM25_MIN_KEYWORD_LEN and w not in _STOP_WORDS
     ]
-    return keywords[:BM25_MAX_KEYWORDS]
+    return list(dict.fromkeys(keywords))[:BM25_MAX_KEYWORDS]
+
+
+def rank_by_keywords(hits: list[dict], query: str) -> list[dict]:
+    """Order vector hits so that closeness and keyword match each get places.
+
+    *hits* arrive closest first. The result takes turns between that order and
+    the BM25 order of the passages holding a query word. A question worded
+    unlike its answer still gets its closest passages, and an exact term still
+    brings up its passage from far down.
+    """
+    keywords = _extract_keywords(query)
+    if not hits or not keywords:
+        return hits
+    try:
+        from rank_bm25 import BM25Okapi
+    except ImportError:
+        return hits
+    words = [re.findall(r"\w+", hit.get("text", "").lower()) for hit in hits]
+    if not any(words):
+        return hits
+    scores = BM25Okapi(words).get_scores(keywords)
+    for hit, score in zip(hits, scores):
+        hit["bm25_score"] = float(score)
+    matching = [i for i, found in enumerate(words) if not set(keywords).isdisjoint(found)]
+    matching.sort(key=lambda i: -scores[i])
+    order: dict[int, None] = {}  # keeps each passage's first place
+    for position in range(len(hits)):
+        order[position] = None
+        if position < len(matching):
+            order[matching[position]] = None
+    return [hits[i] for i in order]
 
 
 @router.get("/search")
@@ -68,56 +101,45 @@ async def search(
     async def _search_fn(query: str, limit: int = 10, expert: str | None = None):
         vec = await embeddings.get_embedding(query)
         if vec is None:
-            return []
-        return qdrant_client.search_vectors(vec, limit=limit, expert=expert)
+            raise BackendUnavailable("embedding service")
+        return await asyncio.to_thread(
+            qdrant_client.search_vectors, vec, limit=limit, expert=expert
+        )
 
     # --- Deep search (more candidates, no compression) ---
     async def _deep_search_fn(query: str, limit: int = 5, expert: str | None = None):
         vec = await embeddings.get_embedding(query)
         if vec is None:
-            return []
+            raise BackendUnavailable("embedding service")
         candidates = limit * SEARCH_CANDIDATE_MULTIPLIER
-        return qdrant_client.search_vectors(vec, limit=candidates, expert=expert)
+        return await asyncio.to_thread(
+            qdrant_client.search_vectors, vec, limit=candidates, expert=expert
+        )
 
-    # --- Build layered context ---
-    ctx = await get_context(
-        query=q,
-        max_tokens=max_tokens,
-        max_layer=layers,
-        expert_filter=expert,
-        compress_chunks=compress,
-        graph_engine=engine,
-        search_fn=_search_fn,
-        deep_search_fn=_deep_search_fn,
-    )
+    try:
+        # --- Build layered context ---
+        ctx = await get_context(
+            query=q,
+            max_tokens=max_tokens,
+            max_layer=layers,
+            expert_filter=expert,
+            compress_chunks=compress,
+            graph_engine=engine,
+            search_fn=_search_fn,
+            deep_search_fn=_deep_search_fn,
+        )
 
-    # --- BM25 keyword boost ---
-    keywords = _extract_keywords(q)
-    bm25_results: list[dict] = []
-    if keywords:
-        try:
-            from rank_bm25 import BM25Okapi
-        except ImportError:
-            BM25Okapi = None
+        # --- BM25 keyword boost ---
+        keywords = _extract_keywords(q)
+        bm25_results: list[dict] = []
+        if keywords:
+            candidates = await _search_fn(q, limit=limit * SEARCH_CANDIDATE_MULTIPLIER, expert=expert)
+            bm25_results = rank_by_keywords(candidates, q)[:limit]
 
-        if BM25Okapi is not None:
-            # Get raw search results for BM25 scoring
-            raw_results = await _search_fn(q, limit=limit * SEARCH_CANDIDATE_MULTIPLIER, expert=expert)
-            if raw_results:
-                corpus = [r.get("text", "") for r in raw_results]
-                tokenized = [doc.lower().split() for doc in corpus]
-                bm25 = BM25Okapi(tokenized)
-                scores = bm25.get_scores(keywords)
-                for i, result in enumerate(raw_results):
-                    result["bm25_score"] = float(scores[i])
-                    result["combined_score"] = (
-                        result.get("score", 0.0) * 0.7 + float(scores[i]) * 0.3
-                    )
-                raw_results.sort(key=lambda r: r.get("combined_score", 0), reverse=True)
-                bm25_results = raw_results[:limit]
-
-    # --- Raw search results (without BM25) ---
-    raw_results = await _search_fn(q, limit=limit, expert=expert)
+        # --- Raw search results (without BM25) ---
+        raw_results = await _search_fn(q, limit=limit, expert=expert)
+    except BackendUnavailable as exc:
+        raise HTTPException(status_code=503, detail=f"Search failed: {exc}")
 
     return {
         "query": q,

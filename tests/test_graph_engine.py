@@ -1,10 +1,13 @@
-"""Comprehensive tests for forge.graph.engine — 30+ tests using networkx fallback:
-traverse, pagerank, communities, shortest path, contradictions, mutations, buffering."""
+"""Comprehensive tests for forge.graph.engine (30+ tests):
+traverse, pagerank, communities, shortest path, contradictions, mutations, buffering.
+They run on whichever backend the machine has; those that look inside the graph
+ask for networkx."""
 import time
 
 import pytest
 
-from forge.graph.engine import GraphEngine, HAS_CUGRAPH
+from forge.graph import engine as engine_module
+from forge.graph.engine import GraphEngine
 from forge.graph.models import (
     Contradiction,
     Edge,
@@ -25,6 +28,12 @@ from forge.graph.store import GraphStore
 def store(tmp_path):
     """Fresh GraphStore backed by a temp directory."""
     return GraphStore(data_dir=str(tmp_path))
+
+
+@pytest.fixture
+def networkx_backend(monkeypatch):
+    """For tests that look inside the networkx graph, whatever this machine has."""
+    monkeypatch.setattr(engine_module, "HAS_CUGRAPH", False)
 
 
 @pytest.fixture
@@ -78,12 +87,9 @@ class TestEngineInit:
         eng = GraphEngine(store)
         assert eng._graph is None
 
+    @pytest.mark.usefixtures("networkx_backend")
     def test_load_creates_graph(self, engine):
         assert engine._graph is not None
-
-    def test_uses_networkx_fallback(self):
-        # We're running on macOS without cuGraph
-        assert not HAS_CUGRAPH
 
     def test_pending_lists_empty_after_load(self, engine):
         assert engine._pending_nodes == []
@@ -111,6 +117,7 @@ class TestMutations:
         assert len(engine._pending_nodes) == 1
         assert engine._pending_nodes[0]["id"] == n.id
 
+    @pytest.mark.usefixtures("networkx_backend")
     def test_add_node_updates_graph_incrementally(self, engine):
         n = engine.add_node(name="A", node_type=NodeType.expert)
         assert engine._graph.has_node(n.id)
@@ -133,6 +140,7 @@ class TestMutations:
         e = engine.add_edge(source_id=n1.id, target_id=n2.id, edge_type=EdgeType.related_to)
         assert len(engine._pending_edges) == 1
 
+    @pytest.mark.usefixtures("networkx_backend")
     def test_add_edge_updates_graph_incrementally(self, engine):
         n1 = engine.add_node(name="A", node_type=NodeType.concept)
         n2 = engine.add_node(name="B", node_type=NodeType.concept)
@@ -434,6 +442,7 @@ class TestGetGraphAsOf:
         eng.get_graph_as_of("2099-01-01T00:00:00")
         assert eng._graph.number_of_edges() == 5
 
+    @pytest.mark.usefixtures("networkx_backend")
     def test_past_date_removes_all_edges(self, populated_engine):
         eng, *_ = populated_engine
         eng.get_graph_as_of("2000-01-01T00:00:00")
@@ -462,3 +471,64 @@ class TestReloadBehavior:
         time.sleep(0.01)
         engine.force_reload()
         assert engine._last_reload > old_ts
+
+
+@pytest.mark.parametrize("topic, found", [("quantization", 1), ("QUANTIZ", 1), ("sourdough", 0)])
+def test_contradictions_can_be_filtered_by_the_topic_discovery_recorded(engine, topic, found):
+    engine.add_expert("Nora")
+    engine.add_expert("Omar")
+    engine.add_relationship(
+        "Nora", "Omar", "contradicts", topic="four-bit quantization", summary="They disagree.",
+    )
+
+    assert len(engine.find_contradictions(topic)) == found
+    assert len(engine.find_changes_since("2000-01-01", topic=topic)) == found
+
+
+# ===================================================================
+# Expired and removed relationships
+# ===================================================================
+
+@pytest.fixture
+def chain(store):
+    """Alice -contradicts-> Graphs -expert_in-> Bob, reloading as rarely as production."""
+    alice = store.add_node("Alice", NodeType.expert)
+    graphs = store.add_node("Graphs", NodeType.concept)
+    bob = store.add_node("Bob", NodeType.expert)
+    first = store.add_edge(alice.id, graphs.id, EdgeType.contradicts)
+    store.add_edge(graphs.id, bob.id, EdgeType.expert_in)
+    engine = GraphEngine(store, reload_interval=3600)
+    engine.load()
+    return engine, alice, graphs, bob, first
+
+
+def test_an_expired_edge_is_not_reported_as_current(chain):
+    engine, alice, _, bob, first = chain
+    engine.store.expire_edge(first.id, "2020-01-01T00:00:00")
+
+    assert engine.find_contradictions() == []
+    assert engine.traverse(alice.id).edges == []
+    assert engine.shortest_path(alice.id, bob.id) == []
+    assert [r.expert_name for r in engine.expert_authority("Graphs")] == ["Bob"]
+
+
+def test_history_still_shows_what_was_true_then(chain):
+    engine, alice, _, _, first = chain
+    engine.store.update_edge(
+        first.id, valid_from="2019-01-01T00:00:00", valid_to="2020-01-01T00:00:00"
+    )
+
+    then = engine.traverse(alice.id, depth=1, as_of="2019-06-01T00:00:00")
+
+    assert [edge.id for edge in then.edges] == [first.id]
+    assert first.id in [edge.id for edge in engine.find_changes_since("2000-01-01")]
+
+
+@pytest.mark.parametrize("change", ["expire_edge", "delete_edge"])
+def test_a_removed_edge_leaves_paths_at_once(chain, change):
+    engine, alice, graphs, bob, first = chain
+    assert engine.shortest_path(alice.id, bob.id) == [alice.id, graphs.id, bob.id]
+
+    getattr(engine.store, change)(first.id)
+
+    assert engine.shortest_path(alice.id, bob.id) == []

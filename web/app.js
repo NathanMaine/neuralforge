@@ -91,7 +91,7 @@
                     ${c.direction === "outgoing" ? "&rarr;" : "&larr;"}
                     <strong>${escapeHtml(c.connected_node.name)}</strong>
                     (${c.connected_node.node_type})
-                    &mdash; weight: ${c.weight.toFixed(2)}, confidence: ${c.confidence.toFixed(2)}
+                    | weight: ${c.weight.toFixed(2)}, confidence: ${c.confidence.toFixed(2)}
                 </li>
             `).join("");
             connectionsHtml = `<ul class="connection-list">${items}</ul>`;
@@ -129,7 +129,7 @@
         container.innerHTML = data.results.map(r => `
             <div class="result-item">
                 <span class="result-expert">${escapeHtml(r.expert || "unknown")}</span>
-                <span class="result-score">score: ${(r.combined_score || r.score || 0).toFixed(3)}</span>
+                <span class="result-score">similarity: ${(r.score || 0).toFixed(3)}</span>
                 <div class="result-text">${escapeHtml((r.text || "").substring(0, 300))}</div>
             </div>
         `).join("");

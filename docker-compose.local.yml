@@ -1,0 +1,25 @@
+# Local setup without a GPU: Qdrant and a CPU-only Triton for embeddings.
+# Run the API natively and point NIM_URL at any OpenAI-compatible server.
+# See docs/SETUP_WITHOUT_GPU.md.
+name: neuralforge-local
+
+services:
+  triton-embed:
+    image: nvcr.io/nvidia/tritonserver:24.12-py3
+    ports:
+      - "127.0.0.1:${LOCAL_TRITON_PORT-18001}:8000"
+    volumes:
+      - ./triton/.local-models:/models:ro
+    command: tritonserver --model-repository=/models
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"  # no usage statistics leave the machine
+    ports:
+      - "127.0.0.1:${LOCAL_QDRANT_PORT-16333}:6333"
+    volumes:
+      - local-qdrant-data:/qdrant/storage
+
+volumes:
+  local-qdrant-data:

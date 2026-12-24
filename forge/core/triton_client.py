@@ -1,14 +1,19 @@
 """Triton Inference Server HTTP client for embeddings and reranking."""
+import asyncio
 import logging
+from pathlib import Path
 from typing import Any
 
 import httpx
+from tokenizers import Tokenizer
 
 from forge.config import (
     TRITON_URL,
     EMBED_MODEL,
     RERANK_MODEL,
     EMBED_BATCH_SIZE,
+    EMBED_MAX_TOKENS,
+    TOKENIZER_PATH,
 )
 
 logger = logging.getLogger(__name__)
@@ -27,16 +32,39 @@ async def _get_client() -> httpx.AsyncClient:
     return _client
 
 
-def _build_text_payload(texts: list[str]) -> dict[str, Any]:
-    """Build the Triton v2 inference request payload for TEXT inputs."""
+_tokenizer: Tokenizer | None = None
+
+
+def _get_tokenizer() -> Tokenizer | None:
+    """Load the tokenizer once. Returns *None* when the file is missing."""
+    global _tokenizer
+    if _tokenizer is None:
+        if not Path(TOKENIZER_PATH).is_file():
+            logger.error(
+                "No tokenizer at %s. Run: python scripts/download_model.py",
+                TOKENIZER_PATH,
+            )
+            return None
+        tokenizer = Tokenizer.from_file(TOKENIZER_PATH)
+        tokenizer.enable_truncation(max_length=EMBED_MAX_TOKENS)
+        tokenizer.enable_padding(pad_id=0, pad_token="[PAD]")
+        _tokenizer = tokenizer
+    return _tokenizer
+
+
+def _build_token_payload(tokenizer: Tokenizer, texts: list[str]) -> dict[str, Any]:
+    """Build the Triton v2 request: one padded INT64 tensor per model input."""
+    encoded = tokenizer.encode_batch(texts)
+    shape = [len(texts), len(encoded[0].ids)]
+    tensors = {
+        "input_ids": [i for e in encoded for i in e.ids],
+        "attention_mask": [i for e in encoded for i in e.attention_mask],
+        "token_type_ids": [i for e in encoded for i in e.type_ids],
+    }
     return {
         "inputs": [
-            {
-                "name": "TEXT",
-                "shape": [len(texts)],
-                "datatype": "BYTES",
-                "data": texts,
-            }
+            {"name": name, "shape": shape, "datatype": "INT64", "data": data}
+            for name, data in tensors.items()
         ]
     }
 
@@ -76,6 +104,10 @@ async def infer_embedding(texts: list[str]) -> list[list[float]] | None:
     if not texts:
         return []
 
+    tokenizer = _get_tokenizer()
+    if tokenizer is None:
+        return None
+
     client = await _get_client()
     url = f"{TRITON_URL}/v2/models/{EMBED_MODEL}/infer"
     all_embeddings: list[list[float]] = []
@@ -84,7 +116,7 @@ async def infer_embedding(texts: list[str]) -> list[list[float]] | None:
         # Process in batches
         for start in range(0, len(texts), EMBED_BATCH_SIZE):
             batch = texts[start : start + EMBED_BATCH_SIZE]
-            payload = _build_text_payload(batch)
+            payload = await asyncio.to_thread(_build_token_payload, tokenizer, batch)
 
             resp = await client.post(url, json=payload)
             resp.raise_for_status()
@@ -109,6 +141,12 @@ async def infer_embedding(texts: list[str]) -> list[list[float]] | None:
                 embeddings = [raw]
             else:
                 logger.error("Unexpected output shape from Triton: %s", shape)
+                return None
+
+            if len(embeddings) != len(batch):
+                logger.error(
+                    "Triton returned %d embeddings for %d texts", len(embeddings), len(batch)
+                )
                 return None
 
             all_embeddings.extend(embeddings)

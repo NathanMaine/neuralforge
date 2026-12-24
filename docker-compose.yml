@@ -6,13 +6,20 @@
 # Monitor: docker compose logs -f neuralforge
 # ─────────────────────────────────────────────────────────────
 
+# Without this, compose names the project after the folder, "neuralforge", and
+# shares containers and volumes with any other stack on the host using that name.
+name: neuralforge-platform
+
 services:
   # ── NeuralForge API ──────────────────────────────────────
   neuralforge:
-    build: .
+    build:
+      context: .
+      args:
+        RAPIDS_IMAGE: ${RAPIDS_IMAGE:-nvcr.io/nvidia/rapidsai/base:24.12-cuda12.5-py3.12}
     container_name: neuralforge-api
     ports:
-      - "8090:8090"
+      - "${NEURALFORGE_BIND:-127.0.0.1}:${NEURALFORGE_PORT:-8090}:8090"
     deploy:
       resources:
         reservations:
@@ -24,12 +31,39 @@ services:
     volumes:
       - forge-data:/app/data
       - nim-cache:/opt/nim/.cache
+      - ./triton/models:/app/triton/models:ro
     environment:
-      NIM_URL: http://nim-llm:8000
+      NIM_URL: ${NIM_URL:-http://nim-llm:8000}
+      # The name the NIM serves; the image itself is NIM_IMAGE, below.
+      NIM_MODEL: ${NIM_MODEL:-meta/llama-3.1-8b-instruct}
       TRITON_URL: http://triton-embed:8000
       TRITON_GRPC_URL: triton-embed:8001
       QDRANT_URL: http://qdrant:6333
-      GUARDRAILS_ENABLED: "true"
+      GUARDRAILS_ENABLED: ${GUARDRAILS_ENABLED:-true}
+      NEMO_GUARDRAILS_NO_USAGE_STATS: ${NEMO_GUARDRAILS_NO_USAGE_STATS:-1}
+      GUARDRAILS_TOPIC: ${GUARDRAILS_TOPIC:-}
+      NIM_TIMEOUT: ${NIM_TIMEOUT:-120}
+      NIM_CHAT_TEMPLATE_KWARGS: ${NIM_CHAT_TEMPLATE_KWARGS:-}
+      RETRIEVAL_MIN_SCORE: ${RETRIEVAL_MIN_SCORE:-0.45}
+      DISCOVERY_MIN_SIMILARITY: ${DISCOVERY_MIN_SIMILARITY:-0.65}
+      DISCOVERY_INTERVAL_HOURS: ${DISCOVERY_INTERVAL_HOURS:-6}
+      DISCOVERY_PAIRS_PER_RUN: ${DISCOVERY_PAIRS_PER_RUN:-20}
+      DISCOVERY_CONFIDENCE_FLOOR: ${DISCOVERY_CONFIDENCE_FLOOR:-0.6}
+      EMBED_MODEL: ${EMBED_MODEL:-embedding}
+      RERANK_MODEL: ${RERANK_MODEL:-reranker}
+      EMBED_BATCH_SIZE: ${EMBED_BATCH_SIZE:-32}
+      EMBED_CACHE_TTL: ${EMBED_CACHE_TTL:-300}
+      QDRANT_COLLECTION: ${QDRANT_COLLECTION:-neuralforge}
+      SCRAPE_REQUEST_DELAY: ${SCRAPE_REQUEST_DELAY:-1.5}
+      SCRAPE_REQUEST_TIMEOUT: ${SCRAPE_REQUEST_TIMEOUT:-15}
+      MAX_FETCH_MB: ${MAX_FETCH_MB:-20}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-100}
+      PDF_TIMEOUT_SECONDS: ${PDF_TIMEOUT_SECONDS:-120}
+      PDF_MAX_MEMORY_MB: ${PDF_MAX_MEMORY_MB:-4096}
+      NEURALFORGE_ALLOWED_HOSTS: ${NEURALFORGE_ALLOWED_HOSTS:-localhost,127.0.0.1,::1}
+      # Publishing beyond localhost requires a key; the app refuses to start without one.
+      NEURALFORGE_BIND: ${NEURALFORGE_BIND:-127.0.0.1}
+      NEURALFORGE_API_KEY: ${NEURALFORGE_API_KEY:-}
     depends_on:
       nim-llm:
         condition: service_healthy
@@ -41,10 +75,10 @@ services:
 
   # ── NIM LLM (TensorRT-LLM) ──────────────────────────────
   nim-llm:
-    image: ${NIM_MODEL:-nvcr.io/nim/meta/llama-3.1-8b-instruct:latest}
+    image: ${NIM_IMAGE:-nvcr.io/nim/meta/llama-3.1-8b-instruct:latest}
     container_name: neuralforge-nim
     ports:
-      - "8000:8000"
+      - "127.0.0.1:${NIM_PORT:-8000}:8000"
     deploy:
       resources:
         reservations:
@@ -67,12 +101,13 @@ services:
 
   # ── Triton Inference Server (Embedding + Reranking) ──────
   triton-embed:
-    image: nvcr.io/nvidia/tritonserver:24.12-py3
+    # On the DGX Spark's GPU, 24.12 took 25 s to answer its first request and 25.10 1 s.
+    image: ${TRITON_IMAGE:-nvcr.io/nvidia/tritonserver:24.12-py3}
     container_name: neuralforge-triton
     ports:
-      - "8001:8000"   # HTTP
-      - "8002:8001"   # gRPC
-      - "8003:8002"   # Metrics
+      - "127.0.0.1:${TRITON_HTTP_PORT:-8001}:8000"   # HTTP
+      - "127.0.0.1:${TRITON_GRPC_PORT:-8002}:8001"   # gRPC
+      - "127.0.0.1:${TRITON_METRICS_PORT:-8003}:8002"   # Metrics
     deploy:
       resources:
         reservations:
@@ -82,7 +117,7 @@ services:
               capabilities: [gpu]
     shm_size: "1g"
     volumes:
-      - ./triton/models:/models
+      - ${TRITON_MODEL_REPO:-./triton/models}:/models
     command: >
       tritonserver
         --model-repository=/models
@@ -95,14 +130,20 @@ services:
     image: qdrant/qdrant:latest
     container_name: neuralforge-qdrant
     ports:
-      - "6333:6333"   # REST API
-      - "6334:6334"   # gRPC
+      - "127.0.0.1:${QDRANT_HTTP_PORT:-6333}:6333"   # REST API
+      - "127.0.0.1:${QDRANT_GRPC_PORT:-6334}:6334"   # gRPC
     volumes:
       - qdrant-data:/qdrant/storage
     environment:
       QDRANT__SERVICE__GRPC_PORT: 6334
+      QDRANT__TELEMETRY_DISABLED: "true"  # no usage statistics leave the machine
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:6333/healthz"]
+      # The qdrant image ships bash but neither curl nor wget.
+      test:
+        - CMD
+        - bash
+        - -c
+        - "exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /readyz HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"
       interval: 10s
       timeout: 5s
       retries: 5

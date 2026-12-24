@@ -1,12 +1,14 @@
 """GPU-accelerated graph engine for the NeuralForge knowledge graph.
 
-Uses cuGraph when available (GPU), falls back to networkx for CPU-only
-environments and testing.
+Uses cuGraph when it can run on a GPU, falls back to networkx otherwise.
 """
 import logging
 import time
 from collections import deque
+from datetime import datetime
 from typing import Optional
+
+import networkx as nx
 
 from forge.graph.models import (
     Contradiction,
@@ -22,15 +24,32 @@ from forge.graph.store import GraphStore
 
 logger = logging.getLogger(__name__)
 
-try:
+# PageRank damping factor: the default in networkx and in cuGraph.
+_DAMPING = 0.85
+
+
+def _can_use_cugraph() -> bool:
+    """Run cuGraph once: it imports on a machine whose GPU it cannot use."""
+    try:
+        import cudf
+        import cugraph
+
+        graph = cugraph.Graph(directed=True)
+        graph.from_cudf_edgelist(cudf.DataFrame({"src": ["a"], "dst": ["b"]}),
+                                 source="src", destination="dst")
+        cugraph.pagerank(graph)
+    except ImportError:
+        return False
+    except Exception as exc:  # driver, device and memory faults have their own types
+        logger.warning("cuGraph cannot use a GPU here, so graph algorithms run on networkx: %s", exc)
+        return False
+    return True
+
+
+HAS_CUGRAPH = _can_use_cugraph()
+if HAS_CUGRAPH:
     import cudf
     import cugraph
-
-    HAS_CUGRAPH = True
-except ImportError:
-    import networkx as nx
-
-    HAS_CUGRAPH = False
 
 # How often (seconds) the engine checks whether the store has changed
 _DEFAULT_RELOAD_INTERVAL = 300
@@ -47,9 +66,11 @@ class GraphEngine:
     def __init__(self, store: GraphStore, reload_interval: int = _DEFAULT_RELOAD_INTERVAL):
         self.store = store
         self._graph = None
+        self._edges = None  # the edges the cuGraph graph was built from
         self._pending_nodes: list[dict] = []
         self._pending_edges: list[dict] = []
         self._last_reload: float = 0
+        self._loaded_revision: Optional[int] = None
         self._reload_interval = reload_interval
 
     # ------------------------------------------------------------------
@@ -63,6 +84,7 @@ class GraphEngine:
         else:
             self._load_networkx()
         self._last_reload = time.time()
+        self._loaded_revision = self.store.revision
         self._pending_nodes.clear()
         self._pending_edges.clear()
 
@@ -71,7 +93,7 @@ class GraphEngine:
         g = nx.DiGraph()
         for _, row in self.store.nodes_df.iterrows():
             g.add_node(row["id"], name=row["name"], node_type=row["node_type"])
-        for _, row in self.store.edges_df.iterrows():
+        for _, row in self.store.current_edges().iterrows():
             g.add_edge(
                 row["source_id"],
                 row["target_id"],
@@ -83,24 +105,25 @@ class GraphEngine:
             )
         self._graph = g
 
-    def _load_cugraph(self) -> None:  # pragma: no cover
+    def _load_cugraph(self) -> None:
         """Build a cuGraph graph from the store."""
-        if self.store.edges_df.empty:
-            self._graph = None
-            return
-        edf = cudf.DataFrame(
-            {
-                "src": self.store.edges_df["source_id"],
-                "dst": self.store.edges_df["target_id"],
-            }
-        )
-        g = cugraph.Graph(directed=True)
-        g.from_cudf_edgelist(edf, source="src", destination="dst")
-        self._graph = g
+        self._use_edges(self.store.current_edges())
+
+    def _use_edges(self, edges) -> None:
+        self._edges = edges
+        self._graph = None if edges.empty else self._cugraph_graph(edges, directed=True)
+
+    @staticmethod
+    def _cugraph_graph(edges, directed: bool):
+        frame = cudf.DataFrame({"src": edges["source_id"], "dst": edges["target_id"]})
+        graph = cugraph.Graph(directed=directed)
+        graph.from_cudf_edgelist(frame, source="src", destination="dst")
+        return graph
 
     def _maybe_reload(self) -> None:
-        """Reload from store if the reload interval has elapsed."""
-        if time.time() - self._last_reload >= self._reload_interval:
+        """Reload if the store has changed, or edges may have expired since."""
+        if (self.store.revision != self._loaded_revision
+                or time.time() - self._last_reload >= self._reload_interval):
             self.load()
 
     def force_reload(self) -> None:
@@ -152,9 +175,11 @@ class GraphEngine:
     ) -> TraversalResult:
         """BFS traversal from a node up to ``depth`` hops.
 
-        Filters edges by ``edge_types`` and temporal ``as_of`` if provided.
+        Follows the edges valid at ``as_of`` (default: now), filtered by
+        ``edge_types`` if provided.
         """
         self._maybe_reload()
+        as_of = as_of or datetime.now().isoformat()
         if self._graph is None:
             return TraversalResult(root_id=node_id, depth=0)
 
@@ -210,14 +235,37 @@ class GraphEngine:
             Mapping of node ID to PageRank score.
         """
         self._maybe_reload()
-        if self._graph is None or (not HAS_CUGRAPH and self._graph.number_of_nodes() == 0):
+        if HAS_CUGRAPH:
+            return self._cugraph_pagerank()
+
+        if self._graph is None or self._graph.number_of_nodes() == 0:
             return {}
-
-        if HAS_CUGRAPH:  # pragma: no cover
-            result = cugraph.pagerank(self._graph)
-            return dict(zip(result["vertex"].to_pandas(), result["pagerank"].to_pandas()))
-
         return nx.pagerank(self._graph, personalization=personalization)
+
+    def _cugraph_pagerank(self) -> dict[str, float]:
+        """PageRank on the GPU, with the nodes that have no edges added back.
+
+        cuGraph sees only the edge list. A node without edges links nowhere, so
+        its score, and how much it lowers the others, follow from the result.
+        """
+        nodes = list(self.store.nodes_df["id"])
+        if self._graph is None:
+            return dict.fromkeys(nodes, 1 / len(nodes)) if nodes else {}
+
+        result = cugraph.pagerank(self._graph)
+        scores = dict(zip(result["vertex"].to_pandas(), result["pagerank"].to_pandas()))
+        unlinked = [node for node in nodes if node not in scores]
+        if not unlinked:
+            return scores
+
+        sources = set(self._edges["source_id"])
+        dangling = sum(score for node, score in scores.items() if node not in sources)
+        # What every node gets from random jumps and from nodes with no way out.
+        share = (1 - _DAMPING + _DAMPING * dangling) / len(scores)
+        scale = 1 / (1 + len(unlinked) * share)
+        scores = {node: score * scale for node, score in scores.items()}
+        scores.update(dict.fromkeys(unlinked, share * scale))
+        return scores
 
     def find_communities(self) -> dict[str, int]:
         """Detect communities using Louvain algorithm.
@@ -227,11 +275,22 @@ class GraphEngine:
         """
         self._maybe_reload()
         if self._graph is None:
-            return {}
+            if not HAS_CUGRAPH:
+                return {}
+            # Without edges there is no cuGraph graph; every node stands alone.
+            return {node: number for number, node in enumerate(self.store.nodes_df["id"])}
 
-        if HAS_CUGRAPH:  # pragma: no cover
-            parts, _ = cugraph.louvain(self._graph)
-            return dict(zip(parts["vertex"].to_pandas(), parts["partition"].to_pandas()))
+        if HAS_CUGRAPH:
+            # cuGraph's Louvain only accepts an undirected graph.
+            parts, _ = cugraph.louvain(self._cugraph_graph(self._edges, directed=False))
+            found = dict(zip(parts["vertex"].to_pandas(), parts["partition"].to_pandas()))
+            # An edge list has no isolated nodes; networkx gives each its own community.
+            next_id = max(found.values(), default=-1) + 1
+            for node_id in self.store.nodes_df["id"]:
+                if node_id not in found:
+                    found[node_id] = next_id
+                    next_id += 1
+            return found
 
         # networkx louvain works on undirected graphs
         undirected = self._graph.to_undirected()
@@ -255,17 +314,32 @@ class GraphEngine:
         if self._graph is None:
             return []
 
-        if HAS_CUGRAPH:  # pragma: no cover
-            try:
-                result = cugraph.shortest_path(self._graph, source_id)
-                return [source_id, target_id]  # simplified
-            except Exception:
-                return []
+        graph = self._graph
+        if HAS_CUGRAPH:
+            # A path over a graph this size needs no GPU: walk the same edges.
+            graph = nx.from_pandas_edgelist(
+                self._edges, "source_id", "target_id", create_using=nx.DiGraph
+            )
+            graph.add_nodes_from(self.store.nodes_df["id"])
 
         try:
-            return list(nx.shortest_path(self._graph, source_id, target_id))
+            return list(nx.shortest_path(graph, source_id, target_id))
         except (nx.NetworkXNoPath, nx.NodeNotFound):
             return []
+
+    def _matches_topic(self, edge: Edge, topic: Optional[str]) -> bool:
+        """True if *topic* names an endpoint or what discovery recorded on the edge."""
+        if not topic:
+            return True
+        needle = topic.lower()
+        texts = [
+            node.name for node in
+            (self.store.get_node(edge.source_id), self.store.get_node(edge.target_id))
+            if node
+        ]
+        metadata = edge.metadata or {}
+        texts += [str(metadata.get(key, "")) for key in ("topic", "summary")]
+        return any(needle in text.lower() for text in texts)
 
     def find_contradictions(self, topic: Optional[str] = None) -> list[Contradiction]:
         """Find contradicting edges in the graph.
@@ -278,7 +352,8 @@ class GraphEngine:
         self._maybe_reload()
         contradictions: list[Contradiction] = []
 
-        if self.store.edges_df.empty:
+        edges = self.store.current_edges()
+        if edges.empty:
             return contradictions
 
         contra_types = {
@@ -289,27 +364,13 @@ class GraphEngine:
             EdgeType.agrees_with.value,
         }
 
-        contra_edges = self.store.edges_df[
-            self.store.edges_df["edge_type"].isin(contra_types)
-        ]
-        agree_edges = self.store.edges_df[
-            self.store.edges_df["edge_type"].isin(agree_types)
-        ]
-
-        def _topic_match(edge_obj: Edge) -> bool:
-            """Return True if at least one endpoint matches the topic."""
-            if not topic:
-                return True
-            src_node = self.store.get_node(edge_obj.source_id)
-            tgt_node = self.store.get_node(edge_obj.target_id)
-            src_ok = src_node and topic.lower() in src_node.name.lower()
-            tgt_ok = tgt_node and topic.lower() in tgt_node.name.lower()
-            return bool(src_ok or tgt_ok)
+        contra_edges = edges[edges["edge_type"].isin(contra_types)]
+        agree_edges = edges[edges["edge_type"].isin(agree_types)]
 
         # Pair contradiction edges with agreement edges on shared nodes
         for _, c_row in contra_edges.iterrows():
             c_edge = self.store._row_to_edge(c_row)
-            if not _topic_match(c_edge):
+            if not self._matches_topic(c_edge, topic):
                 continue
 
             for _, a_row in agree_edges.iterrows():
@@ -332,7 +393,7 @@ class GraphEngine:
         if not contradictions:
             for _, c_row in contra_edges.iterrows():
                 c_edge = self.store._row_to_edge(c_row)
-                if not _topic_match(c_edge):
+                if not self._matches_topic(c_edge, topic):
                     continue
                 contradictions.append(
                     Contradiction(
@@ -359,9 +420,10 @@ class GraphEngine:
             return rankings
 
         pr_scores = self.pagerank()
+        now = datetime.now().isoformat()
 
         for expert in experts:
-            edges = self.store.get_edges_for_node(expert.id)
+            edges = self.store.get_edges_for_node(expert.id, as_of=now)
             topic_edge_count = 0
             for edge in edges:
                 other_id = (
@@ -404,13 +466,8 @@ class GraphEngine:
         results = []
         for _, row in self.store.edges_df[mask].iterrows():
             edge = self.store._row_to_edge(row)
-            if topic:
-                src = self.store.get_node(edge.source_id)
-                tgt = self.store.get_node(edge.target_id)
-                src_match = src and topic.lower() in src.name.lower()
-                tgt_match = tgt and topic.lower() in tgt.name.lower()
-                if not (src_match or tgt_match):
-                    continue
+            if not self._matches_topic(edge, topic):
+                continue
             results.append(edge)
         return results
 
@@ -436,17 +493,8 @@ class GraphEngine:
             | (self.store.edges_df["valid_to"] >= date)
         )
 
-        if HAS_CUGRAPH:  # pragma: no cover
-            filtered = self.store.edges_df[mask]
-            if filtered.empty:
-                self._graph = None
-            else:
-                edf = cudf.DataFrame(
-                    {"src": filtered["source_id"], "dst": filtered["target_id"]}
-                )
-                g = cugraph.Graph(directed=True)
-                g.from_cudf_edgelist(edf, source="src", destination="dst")
-                self._graph = g
+        if HAS_CUGRAPH:
+            self._use_edges(self.store.edges_df[mask])
         else:
             g = nx.DiGraph()
             for _, row in self.store.nodes_df.iterrows():
@@ -463,6 +511,9 @@ class GraphEngine:
                 )
             self._graph = g
 
+        # Keep this view for the queries chained onto it.
+        self._loaded_revision = self.store.revision
+        self._last_reload = time.time()
         return self
 
     # ------------------------------------------------------------------
@@ -471,8 +522,8 @@ class GraphEngine:
 
     def add_expert(self, name: str, **metadata) -> Node:
         """Add an expert node. Returns existing if name already taken."""
-        existing = self.store.get_node_by_name(name)
-        if existing is not None and existing.node_type == NodeType.expert:
+        existing = self.get_expert(name)
+        if existing is not None:
             return existing
         return self.add_node(
             name=name,
@@ -482,10 +533,7 @@ class GraphEngine:
 
     def get_expert(self, name: str) -> Optional[Node]:
         """Get an expert node by name."""
-        node = self.store.get_node_by_name(name)
-        if node is not None and node.node_type == NodeType.expert:
-            return node
-        return None
+        return self.store.get_node_by_name(name, NodeType.expert)
 
     def get_all_experts(self) -> list[Node]:
         """Return all expert nodes."""

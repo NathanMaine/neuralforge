@@ -1,5 +1,7 @@
 """Dashboard API routes -- experts list, detail, and overview stats."""
+import asyncio
 import logging
+from datetime import datetime
 
 from fastapi import APIRouter, HTTPException
 
@@ -22,8 +24,8 @@ async def get_dashboard():
     total_chunks = 0
     qdrant_status = "red"
     try:
-        total_chunks = qdrant_client.get_total_chunks()
-        qdrant_status = qdrant_client.get_status()
+        total_chunks = await asyncio.to_thread(qdrant_client.get_total_chunks)
+        qdrant_status = await asyncio.to_thread(qdrant_client.get_status)
     except Exception:
         pass
 
@@ -65,12 +67,15 @@ async def list_experts():
     for expert in experts:
         chunk_count = 0
         try:
-            chunk_count = qdrant_client.count_chunks_for_expert(expert.name)
+            chunk_count = await asyncio.to_thread(
+                qdrant_client.count_chunks_for_expert, expert.name
+            )
         except Exception:
             pass
 
         slug = slugify(expert.name)
-        edge_count = len(engine.store.get_edges_for_node(expert.id))
+        now = datetime.now().isoformat()
+        edge_count = len(engine.store.get_edges_for_node(expert.id, as_of=now))
 
         result.append({
             "id": expert.id,
@@ -108,7 +113,7 @@ async def get_expert_detail(slug: str):
         raise HTTPException(status_code=404, detail=f"Expert '{slug}' not found")
 
     # Get edges
-    edges = engine.store.get_edges_for_node(expert.id)
+    edges = engine.store.get_edges_for_node(expert.id, as_of=datetime.now().isoformat())
     connections = []
     for edge in edges:
         other_id = edge.target_id if edge.source_id == expert.id else edge.source_id
@@ -130,7 +135,9 @@ async def get_expert_detail(slug: str):
 
     chunk_count = 0
     try:
-        chunk_count = qdrant_client.count_chunks_for_expert(expert.name)
+        chunk_count = await asyncio.to_thread(
+            qdrant_client.count_chunks_for_expert, expert.name
+        )
     except Exception:
         pass
 

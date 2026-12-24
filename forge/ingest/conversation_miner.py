@@ -55,12 +55,14 @@ def detect_format(text: str) -> str:
             pass
 
     # Claude format: "Human:" / "Assistant:" pairs
-    if re.search(r"^\s*(Human|Assistant)\s*:", text, re.MULTILINE):
+    # Indentation only: "^\s*" also crosses newlines, which takes quadratic
+    # time on a run of blank lines and stalls the server.
+    if re.search(r"^[^\S\n]*(Human|Assistant)\s*:", text, re.MULTILINE):
         return "claude"
 
     # ChatGPT format: "User:" / "ChatGPT:" or "GPT:" pairs
     if re.search(
-        r"^\s*(User|ChatGPT|GPT|System)\s*:", text, re.MULTILINE
+        r"^[^\S\n]*(User|ChatGPT|GPT|System)\s*:", text, re.MULTILINE
     ):
         return "chatgpt"
 

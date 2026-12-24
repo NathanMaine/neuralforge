@@ -12,7 +12,11 @@ from forge.core.triton_client import infer_embedding
 
 logger = logging.getLogger(__name__)
 
-# Cache: text -> (embedding_vector, timestamp)
+# The model was trained with a task instruction in front of every input.
+_DOCUMENT_PREFIX = "search_document: "
+_QUERY_PREFIX = "search_query: "
+
+# Cache: prefixed text -> (embedding_vector, timestamp)
 _cache: dict[str, tuple[list[float], float]] = {}
 
 
@@ -46,10 +50,12 @@ def _evict_oldest(need_space: int = 1) -> None:
 
 
 async def get_embedding(text: str) -> list[float] | None:
-    """Return the embedding for *text*, serving from cache when possible.
+    """Return the query embedding for *text*, serving from cache when possible.
 
     Returns *None* if Triton is unreachable or returns an error.
     """
+    text = _QUERY_PREFIX + text
+
     # Cache hit?
     cached = _cache.get(text)
     if cached is not None and _is_valid(cached):
@@ -67,7 +73,7 @@ async def get_embedding(text: str) -> list[float] | None:
 
 
 async def get_embeddings_batch(texts: list[str]) -> list[list[float] | None]:
-    """Batch embed a list of texts.
+    """Batch embed a list of documents for storage.
 
     Texts with valid cache entries are returned immediately.  Cache
     misses are collected and sent to Triton in a single batched request.
@@ -79,6 +85,7 @@ async def get_embeddings_batch(texts: list[str]) -> list[list[float] | None]:
     if not texts:
         return []
 
+    texts = [_DOCUMENT_PREFIX + text for text in texts]
     results: list[list[float] | None] = [None] * len(texts)
     miss_indices: list[int] = []
     miss_texts: list[str] = []
@@ -106,12 +113,13 @@ async def get_embeddings_batch(texts: list[str]) -> list[list[float] | None]:
         return results
 
     # Phase 3: merge results and update cache
-    _evict_oldest(need_space=len(embeddings))
     now = time.monotonic()
 
     for idx, vec in zip(miss_indices, embeddings):
         results[idx] = vec
         _cache[texts[idx]] = (vec, now)
+    # After inserting: one batch can be larger than the whole cache.
+    _evict_oldest(need_space=0)
 
     return results
 

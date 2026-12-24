@@ -10,7 +10,13 @@ import forge.config as config
 
 log = logging.getLogger(__name__)
 
-_TIMEOUT = httpx.Timeout(30.0, connect=10.0)
+
+def _timeout() -> httpx.Timeout:
+    return httpx.Timeout(config.NIM_TIMEOUT, connect=10.0)
+
+
+class NIMStreamError(Exception):
+    """A streaming completion failed or ended before ``[DONE]``."""
 
 
 async def chat_completion(
@@ -31,8 +37,10 @@ async def chat_completion(
         "temperature": temperature,
         "stream": stream,
     }
+    if config.NIM_CHAT_TEMPLATE_KWARGS:
+        payload["chat_template_kwargs"] = config.NIM_CHAT_TEMPLATE_KWARGS
     try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+        async with httpx.AsyncClient(timeout=_timeout()) as client:
             resp = await client.post(url, json=payload)
             resp.raise_for_status()
             data = resp.json()
@@ -44,7 +52,8 @@ async def chat_completion(
         log.error("NIM request timed out: %s", url)
         return None
     except httpx.HTTPStatusError as exc:
-        log.error("NIM HTTP %s: %s", exc.response.status_code, exc.response.text)
+        # The body can quote the request, so it is not logged.
+        log.error("NIM HTTP %s", exc.response.status_code)
         return None
     except httpx.ConnectError:
         log.error("NIM connection refused: %s", url)
@@ -64,7 +73,7 @@ def _extract_json(text: str) -> dict | None:
         pass
 
     # Try markdown-fenced JSON
-    match = re.search(r"```(?:json)?\s*\n?(.*?)\n?\s*```", stripped, re.DOTALL)
+    match = re.search(r"```(?:json)?(.*?)```", stripped, re.DOTALL)
     if match:
         try:
             return json.loads(match.group(1).strip())
@@ -114,22 +123,28 @@ async def classify_json(
 async def stream_completion(
     messages: list[dict],
     max_tokens: int = 1000,
+    temperature: float = 0.7,
 ):
     """Async generator -- yields SSE data lines from a streaming NIM response.
 
     Each yielded value is the parsed JSON dict from one ``data: ...`` SSE line.
     The final ``data: [DONE]`` sentinel is not yielded.
+
+    Raises :class:`NIMStreamError` if the request fails or the stream stops
+    before the sentinel.
     """
     url = f"{config.NIM_URL}/v1/chat/completions"
     payload = {
         "model": config.NIM_MODEL,
         "messages": messages,
         "max_tokens": max_tokens,
-        "temperature": 0.7,
+        "temperature": temperature,
         "stream": True,
     }
+    if config.NIM_CHAT_TEMPLATE_KWARGS:
+        payload["chat_template_kwargs"] = config.NIM_CHAT_TEMPLATE_KWARGS
     try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+        async with httpx.AsyncClient(timeout=_timeout()) as client:
             async with client.stream("POST", url, json=payload) as resp:
                 resp.raise_for_status()
                 async for line in resp.aiter_lines():
@@ -143,11 +158,17 @@ async def stream_completion(
                         yield json.loads(data_str)
                     except json.JSONDecodeError:
                         log.warning("Unparseable SSE chunk: %.120s", data_str)
-    except httpx.TimeoutException:
+    except httpx.TimeoutException as exc:
         log.error("NIM stream timed out: %s", url)
+        raise NIMStreamError("timed out") from exc
     except httpx.HTTPStatusError as exc:
-        log.error("NIM stream HTTP %s: %s", exc.response.status_code, exc.response.text)
-    except httpx.ConnectError:
+        log.error("NIM stream HTTP %s", exc.response.status_code)
+        raise NIMStreamError(f"HTTP {exc.response.status_code}") from exc
+    except httpx.ConnectError as exc:
         log.error("NIM stream connection refused: %s", url)
-    except Exception:
+        raise NIMStreamError("connection refused") from exc
+    except Exception as exc:
         log.exception("Unexpected NIM stream error")
+        raise NIMStreamError("unexpected error") from exc
+    log.error("NIM stream ended without [DONE]: %s", url)
+    raise NIMStreamError("stream ended early")

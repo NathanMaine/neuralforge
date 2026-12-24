@@ -4,9 +4,13 @@
 status.  Each tool is an async function that returns a JSON-serializable
 result.
 """
+import asyncio
 import json
 import logging
 from typing import Optional
+
+from forge import config
+from forge.core.errors import BackendUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -30,8 +34,11 @@ async def search_experts(query: str, limit: int = 10) -> str:
     from forge.core import embeddings, qdrant_client
     vec = await embeddings.get_embedding(query)
     if vec is None:
-        return json.dumps({"results": [], "error": "Embedding failed"})
-    results = qdrant_client.search_vectors(vec, limit=limit)
+        return json.dumps({"results": [], "error": "embedding service unavailable"})
+    try:
+        results = await asyncio.to_thread(qdrant_client.search_vectors, vec, limit=limit)
+    except BackendUnavailable as exc:
+        return json.dumps({"results": [], "error": str(exc)})
     return json.dumps({"results": results, "count": len(results)})
 
 
@@ -70,16 +77,22 @@ async def get_context(
     async def _search_fn(q, limit=10, expert=None):
         vec = await embeddings.get_embedding(q)
         if vec is None:
-            return []
-        return qdrant_client.search_vectors(vec, limit=limit, expert=expert)
+            raise BackendUnavailable("embedding service")
+        hits = await asyncio.to_thread(
+            qdrant_client.search_vectors, vec, limit=limit, expert=expert
+        )
+        return [h for h in hits if h.get("score", 0.0) >= config.RETRIEVAL_MIN_SCORE]
 
-    ctx = await _get_context(
-        query=query,
-        max_tokens=max_tokens,
-        expert_filter=expert,
-        graph_engine=engine,
-        search_fn=_search_fn,
-    )
+    try:
+        ctx = await _get_context(
+            query=query,
+            max_tokens=max_tokens,
+            expert_filter=expert,
+            graph_engine=engine,
+            search_fn=_search_fn,
+        )
+    except BackendUnavailable as exc:
+        return json.dumps({"error": str(exc)})
     return json.dumps({
         "context": ctx.as_text(),
         "total_tokens": ctx.total_tokens,

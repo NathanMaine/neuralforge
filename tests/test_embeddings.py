@@ -6,6 +6,9 @@ import pytest
 
 from forge.core import embeddings
 
+D = embeddings._DOCUMENT_PREFIX
+Q = embeddings._QUERY_PREFIX
+
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -88,7 +91,7 @@ class TestCacheTTL:
             assert r1 == vec1
 
             # Manually expire the entry
-            embeddings._cache["text"] = (vec1, time.monotonic() - 10)
+            embeddings._cache[Q + "text"] = (vec1, time.monotonic() - 10)
 
             r2 = await embeddings.get_embedding("text")
             assert r2 == vec2
@@ -186,8 +189,8 @@ class TestGetEmbeddingsBatch:
     @pytest.mark.asyncio
     async def test_all_cache_hits(self):
         now = time.monotonic()
-        embeddings._cache["a"] = (_vec(1.0), now)
-        embeddings._cache["b"] = (_vec(2.0), now)
+        embeddings._cache[D + "a"] = (_vec(1.0), now)
+        embeddings._cache[D + "b"] = (_vec(2.0), now)
 
         mock = AsyncMock()
         with patch.object(embeddings, "infer_embedding", mock):
@@ -202,12 +205,12 @@ class TestGetEmbeddingsBatch:
         with patch.object(embeddings, "infer_embedding", mock):
             result = await embeddings.get_embeddings_batch(["a", "b"])
         assert result == vecs
-        mock.assert_called_once_with(["a", "b"])
+        mock.assert_called_once_with([D + "a", D + "b"])
 
     @pytest.mark.asyncio
     async def test_partial_cache_hits(self):
         now = time.monotonic()
-        embeddings._cache["b"] = (_vec(2.0), now)
+        embeddings._cache[D + "b"] = (_vec(2.0), now)
 
         mock = AsyncMock(return_value=[_vec(1.0), _vec(3.0)])
         with patch.object(embeddings, "infer_embedding", mock):
@@ -216,7 +219,7 @@ class TestGetEmbeddingsBatch:
         assert result[1] == _vec(2.0)
         assert result[2] == _vec(3.0)
         # Only misses sent to Triton
-        mock.assert_called_once_with(["a", "c"])
+        mock.assert_called_once_with([D + "a", D + "c"])
 
     @pytest.mark.asyncio
     async def test_batch_populates_cache(self):
@@ -224,8 +227,8 @@ class TestGetEmbeddingsBatch:
         mock = AsyncMock(return_value=vecs)
         with patch.object(embeddings, "infer_embedding", mock):
             await embeddings.get_embeddings_batch(["x", "y"])
-        assert "x" in embeddings._cache
-        assert "y" in embeddings._cache
+        assert D + "x" in embeddings._cache
+        assert D + "y" in embeddings._cache
 
     @pytest.mark.asyncio
     async def test_batch_triton_failure_returns_nones(self):
@@ -238,7 +241,7 @@ class TestGetEmbeddingsBatch:
     async def test_batch_partial_cache_with_failure(self):
         """Cached entries still returned even if Triton fails on misses."""
         now = time.monotonic()
-        embeddings._cache["a"] = (_vec(1.0), now)
+        embeddings._cache[D + "a"] = (_vec(1.0), now)
         mock = AsyncMock(return_value=None)
         with patch.object(embeddings, "infer_embedding", mock):
             result = await embeddings.get_embeddings_batch(["a", "b"])
@@ -258,7 +261,7 @@ class TestGetEmbeddingsBatch:
     @pytest.mark.asyncio
     async def test_batch_skips_expired_cache(self, monkeypatch):
         monkeypatch.setattr(embeddings, "EMBED_CACHE_TTL", 1)
-        embeddings._cache["a"] = (_vec(1.0), time.monotonic() - 100)
+        embeddings._cache[D + "a"] = (_vec(1.0), time.monotonic() - 100)
         new_vec = _vec(9.0)
         mock = AsyncMock(return_value=[new_vec])
         with patch.object(embeddings, "infer_embedding", mock):
@@ -312,3 +315,18 @@ class TestCacheManagement:
         monkeypatch.setattr(embeddings, "EMBED_CACHE_TTL", 600)
         stats = embeddings.get_cache_stats()
         assert stats["ttl_seconds"] == 600
+
+
+@pytest.mark.asyncio
+async def test_one_large_batch_does_not_overfill_the_cache(monkeypatch):
+    async def vectors(texts):
+        return [[float(number)] for number in range(len(texts))]
+
+    monkeypatch.setattr(embeddings, "infer_embedding", vectors)
+    monkeypatch.setattr(embeddings, "EMBED_CACHE_MAX", 10)
+    monkeypatch.setattr(embeddings, "_cache", {})
+
+    result = await embeddings.get_embeddings_batch([f"chunk {n}" for n in range(25)])
+
+    assert result == [[float(n)] for n in range(25)]
+    assert len(embeddings._cache) == 10

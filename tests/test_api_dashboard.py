@@ -1,7 +1,13 @@
 """Tests for forge.api.routes.dashboard -- dashboard, experts, expert detail."""
 import pytest
 from unittest.mock import patch, MagicMock
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+
+from forge.api.routes import dashboard
+from forge.graph.engine import GraphEngine
+from forge.graph.models import EdgeType, NodeType
+from forge.graph.store import GraphStore
 
 
 @pytest.fixture
@@ -193,3 +199,24 @@ class TestExpertDetailEndpoint:
             data = client.get("/api/expert/alice-expert").json()
         assert data["rankings"] == []
 
+
+
+@pytest.mark.parametrize("path, read", [
+    ("/api/experts", lambda body: [expert["edge_count"] for expert in body["experts"]]),
+    ("/api/expert/ann", lambda body: [len(body["connections"])]),
+])
+def test_an_expired_relationship_is_not_shown_as_current(tmp_path, path, read):
+    engine = GraphEngine(GraphStore(data_dir=str(tmp_path)))
+    ann = engine.store.add_node("Ann", NodeType.expert)
+    bo = engine.store.add_node("Bo", NodeType.expert)
+    edge = engine.store.add_edge(ann.id, bo.id, EdgeType.contradicts)
+    engine.store.expire_edge(edge.id, "2020-01-01T00:00:00")
+    app = FastAPI()
+    app.include_router(dashboard.router)
+
+    with patch("forge.api.main.get_graph_engine", return_value=engine), \
+         patch("forge.core.qdrant_client.count_chunks_for_expert", return_value=1):
+        response = TestClient(app).get(path)
+
+    assert response.status_code == 200
+    assert set(read(response.json())) == {0}

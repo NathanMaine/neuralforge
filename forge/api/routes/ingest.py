@@ -1,22 +1,33 @@
 """Ingest API routes -- document upload, blog scraping, auto-capture."""
+import asyncio
 import logging
 import os
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from forge import config
 from forge.ingest.blog_scraper import add_source, load_sources, scrape_blog
-from forge.ingest.chunker import chunk_text
+from forge.ingest.chunker import chunk_document, chunk_text
 from forge.ingest.conversation_miner import mine_conversation
-from forge.ingest.document_loader import load_document, LOADERS
+from forge.ingest.document_loader import (
+    LOADERS, DocumentTooLarge, ReaderUnavailable, UnsupportedDocument, load_document, too_large,
+)
 from forge.ingest.pii_scrubber import scrub_pii
-from forge.ingest.upserter import ingest_chunks
+from forge.ingest.upserter import MAX_NAME_CHARS, ingest_chunks
+from forge.ingest.url_guard import BlockedURL, check_url
 
 router = APIRouter(prefix="/api/ingest", tags=["ingest"])
 logger = logging.getLogger(__name__)
+
+# PDFs wait for a thread of their own. Reading one can take minutes, and the
+# shared pool also serves search and chat.
+_PDF_READER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pdf-reader")
 
 # Auto-capture state
 _auto_capture_enabled = False
@@ -47,9 +58,61 @@ class AddSourceRequest(BaseModel):
 
 class AutoCaptureRequest(BaseModel):
     messages: list[dict]
-    creator: str = "auto-capture"
+    # The creator identifies an expert, so an oversize one is refused. A long
+    # title or source is shortened on storage rather than losing the capture.
+    creator: str = Field("auto-capture", max_length=MAX_NAME_CHARS)
     title: str = ""
     source: str = "auto-capture"
+
+
+# --- Helpers ---
+
+async def _read_upload(file: UploadFile) -> bytes:
+    """Read an uploaded file, refusing one over ``MAX_UPLOAD_MB``."""
+    limit = config.MAX_UPLOAD_MB * 1024 * 1024
+    content = await file.read(limit + 1)
+    if len(content) > limit:
+        raise HTTPException(status_code=413, detail=str(too_large()))
+    return content
+
+
+def _require_stored(chunks: int, ingested: int) -> None:
+    """Raise 502 when there was content to store and none of it was stored."""
+    if chunks and not ingested:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                f"Nothing was stored: 0 of {chunks} chunks. Check that Triton and "
+                "Qdrant are reachable; retrying is safe."
+            ),
+        )
+
+
+async def _require_public_url(url: str) -> None:
+    """400 for a URL the server must not fetch."""
+    try:
+        await asyncio.to_thread(check_url, url)
+    except BlockedURL as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+def _require_blog_stored(result: dict, url: str) -> None:
+    """Raise 502 unless something was stored or was already there."""
+    failed = result.get("failed", 0)
+    duplicates = result.get("skipped", 0) - result.get("unfetched", 0)
+    if result.get("ingested", 0) or (duplicates and not failed):
+        return
+    if failed:
+        reason = (
+            f"{failed} of {result.get('extracted', failed)} extracted articles "
+            "failed. Check that Triton and Qdrant are reachable; retrying is safe."
+        )
+    else:
+        reason = (
+            f"no article could be fetched from {url} "
+            f"({result.get('discovered', 0)} discovered)."
+        )
+    raise HTTPException(status_code=502, detail=f"Nothing was stored: {reason}")
 
 
 # --- Document upload ---
@@ -57,8 +120,8 @@ class AutoCaptureRequest(BaseModel):
 @router.post("/documents")
 async def upload_document(
     file: UploadFile = File(...),
-    creator: str = Form("upload"),
-    title: str = Form(""),
+    creator: str = Form("upload", max_length=MAX_NAME_CHARS),
+    title: str = Form("", max_length=MAX_NAME_CHARS),
 ):
     """Upload and ingest a document (PDF, DOCX, TXT, HTML, CSV, MD)."""
     # Validate extension
@@ -70,17 +133,33 @@ async def upload_document(
             detail=f"Unsupported file type '{ext}'. Supported: {supported}",
         )
 
+    content = await _read_upload(file)
+
     # Save to temp file
     with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
-        content = await file.read()
         tmp.write(content)
         tmp_path = tmp.name
+    del content  # an upload can wait for its turn without holding this
 
     try:
         # Load document
-        doc = load_document(tmp_path)
+        try:
+            executor = _PDF_READER if ext == ".pdf" else None  # None: the shared pool
+            doc = await asyncio.get_running_loop().run_in_executor(
+                executor, load_document, tmp_path)
+        except DocumentTooLarge as exc:
+            raise HTTPException(status_code=413, detail=str(exc))
+        except UnsupportedDocument as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except ReaderUnavailable as exc:  # the server's fault, not the file's
+            raise HTTPException(status_code=503, detail=str(exc))
         doc_text = doc.get("text", "")
-        doc_title = title or doc.get("title", file.filename or "untitled")
+        # A loader with no embedded title falls back to the temp file's name.
+        embedded = doc.get("title", "")
+        if embedded == Path(tmp_path).stem:
+            embedded = ""
+        # Titles and file names reach the model's context, so mask them too.
+        doc_title = scrub_pii(title or embedded or Path(file.filename or "untitled").stem)[0]
 
         if not doc_text.strip():
             raise HTTPException(status_code=400, detail="Document contains no extractable text")
@@ -89,18 +168,25 @@ async def upload_document(
         scrubbed_text, pii_counts = scrub_pii(doc_text)
 
         # Chunk
-        chunks = chunk_text(scrubbed_text)
+        chunks = chunk_document(scrubbed_text)
         if not chunks:
             raise HTTPException(status_code=400, detail="Document produced no chunks")
 
         # Ingest
+        # The file name, not a title from inside the file: those are often
+        # generic ("PowerPoint Presentation") or leave the identifier out.
+        # Masked as written, before underscores become spaces: "800-171_2020"
+        # is not a phone number, but "800-171 2020" looks like one.
+        label = title.strip() or Path(file.filename or "").stem
         ingested = await ingest_chunks(
             chunks=chunks,
             creator=creator,
             title=doc_title,
-            source=file.filename or "upload",
+            source=scrub_pii(file.filename or "upload")[0],
             source_type="document",
+            label=scrub_pii(label)[0].replace("_", " "),
         )
+        _require_stored(len(chunks), ingested)
 
         from forge.api.routes.events import publish_event
         publish_event("ingest_complete", {
@@ -116,6 +202,7 @@ async def upload_document(
             "creator": creator,
             "chunks": len(chunks),
             "ingested": ingested,
+            "failed": len(chunks) - ingested,
             "pii_scrubbed": pii_counts,
             "metadata": doc.get("metadata", {}),
         }
@@ -128,6 +215,7 @@ async def upload_document(
 @router.post("/blog")
 async def trigger_blog_scrape(req: BlogScrapeRequest):
     """Trigger a blog scrape for the given URL."""
+    await _require_public_url(req.url)
     source = {
         "url": req.url,
         "name": req.name,
@@ -135,6 +223,7 @@ async def trigger_blog_scrape(req: BlogScrapeRequest):
         "strategy": req.strategy,
     }
     result = await scrape_blog(source, max_articles=req.max_articles)
+    _require_blog_stored(result, req.url)
 
     from forge.api.routes.events import publish_event
     publish_event("ingest_complete", {
@@ -159,6 +248,7 @@ async def list_sources():
 @router.post("/sources")
 async def create_source(req: AddSourceRequest):
     """Add a new blog/content source."""
+    await _require_public_url(req.url)
     entry = add_source(
         url=req.url,
         name=req.name,
@@ -173,12 +263,12 @@ async def create_source(req: AddSourceRequest):
 @router.post("/conversations")
 async def upload_conversation(
     file: UploadFile = File(...),
-    creator: str = Form("conversation"),
-    title: str = Form(""),
+    creator: str = Form("conversation", max_length=MAX_NAME_CHARS),
+    title: str = Form("", max_length=MAX_NAME_CHARS),
     fmt: Optional[str] = Form(None),
 ):
     """Upload and mine a conversation file (Claude, ChatGPT, Slack, JSONL, MD)."""
-    content = await file.read()
+    content = await _read_upload(file)
     text = content.decode("utf-8", errors="replace")
 
     if not text.strip():
@@ -187,10 +277,15 @@ async def upload_conversation(
     result = await mine_conversation(
         text=text,
         creator=creator,
-        title=title or file.filename or "conversation",
-        source=file.filename or "upload",
+        title=scrub_pii(title or file.filename or "conversation")[0],
+        source=scrub_pii(file.filename or "upload")[0],
         fmt=fmt,
     )
+    chunk_count = result.get("chunks", 0)
+    if not chunk_count:
+        raise HTTPException(status_code=400, detail="No messages could be parsed from the file")
+    _require_stored(chunk_count, result.get("ingested", 0))
+    result["failed"] = chunk_count - result.get("ingested", 0)
 
     from forge.api.routes.events import publish_event
     publish_event("ingest_complete", {
@@ -225,6 +320,10 @@ async def auto_capture(req: AutoCaptureRequest):
             text_parts.append(f"{role}: {content}")
 
     combined_text = "\n\n".join(text_parts)
+    # The title and source are searched for personal data too, so they count.
+    size = len(combined_text) + len(req.title) + len(req.source)
+    if size > config.MAX_UPLOAD_MB * 1024 * 1024:
+        raise HTTPException(status_code=413, detail=str(too_large()))
 
     # PII scrub
     scrubbed, pii_counts = scrub_pii(combined_text)
@@ -236,10 +335,11 @@ async def auto_capture(req: AutoCaptureRequest):
         ingested = await ingest_chunks(
             chunks=chunks,
             creator=req.creator,
-            title=req.title or "Auto-captured conversation",
-            source=req.source,
+            title=scrub_pii(req.title or "Auto-captured conversation")[0],
+            source=scrub_pii(req.source)[0],
             source_type="auto-capture",
         )
+    _require_stored(len(chunks), ingested)
 
     _auto_capture_stats["messages_captured"] += len(req.messages)
     _auto_capture_stats["last_capture"] = datetime.now().isoformat()
@@ -251,6 +351,7 @@ async def auto_capture(req: AutoCaptureRequest):
         "captured": len(req.messages),
         "chunks": len(chunks),
         "ingested": ingested,
+        "failed": len(chunks) - ingested,
         "pii_scrubbed": pii_counts,
     }
 

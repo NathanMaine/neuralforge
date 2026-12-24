@@ -3,13 +3,26 @@
 Uses :func:`forge.core.embeddings.get_embeddings_batch` for efficient
 batched embedding instead of one-at-a-time calls.
 """
+import asyncio
+import json
 import logging
 import uuid
 
 from forge.core import embeddings, qdrant_client
+from forge.core.sync import DataSync
 from forge.core.utils import now_iso
 
 logger = logging.getLogger(__name__)
+
+# These are stored with every chunk, and a title can come from inside a file.
+MAX_NAME_CHARS = 300
+MAX_SOURCE_CHARS = 2000  # room for a long URL
+MAX_LABEL_CHARS = 100  # embedded with every passage, so it must stay short
+
+
+def _encodable(value: str) -> str:
+    """Replace half characters, which the embedding and database calls refuse."""
+    return value.encode("utf-8", errors="replace").decode("utf-8")
 
 
 async def ingest_chunks(
@@ -18,6 +31,7 @@ async def ingest_chunks(
     title: str,
     source: str,
     source_type: str = "document",
+    label: str = "",
 ) -> int:
     """Batch embed chunks via Triton and upsert to Qdrant.
 
@@ -33,6 +47,10 @@ async def ingest_chunks(
         Source URL or file path.
     source_type:
         Type of source (default ``"document"``).
+    label:
+        Name of the document, embedded ahead of each chunk so that a question
+        naming the document can find a passage from the middle of it. It is
+        not stored: stored text and point ids are the same with or without it.
 
     Returns
     -------
@@ -41,9 +59,16 @@ async def ingest_chunks(
     """
     if not chunks:
         return 0
+    chunks = [_encodable(chunk) for chunk in chunks]
+    title = _encodable(title[:MAX_NAME_CHARS])
+    creator = _encodable(creator[:MAX_NAME_CHARS])
+    source = _encodable(source[:MAX_SOURCE_CHARS])
 
     # Batch embed all chunks
-    vecs = await embeddings.get_embeddings_batch(chunks)
+    label = _encodable(" ".join(label.split())[:MAX_LABEL_CHARS])
+    vecs = await embeddings.get_embeddings_batch(
+        [f"{label}\n{chunk}" for chunk in chunks] if label else chunks
+    )
 
     # Build points, skipping any with failed embeddings
     points: list[dict] = []
@@ -53,7 +78,10 @@ async def ingest_chunks(
         if vec is None:
             logger.warning("Skipping chunk %d -- embedding is None", i)
             continue
-        point_id = str(uuid.uuid4())
+        # Derived from content so a retry or re-upload overwrites, not duplicates.
+        point_id = str(
+            uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([creator, source, i, text]))
+        )
         points.append({
             "id": point_id,
             "vector": vec,
@@ -72,9 +100,20 @@ async def ingest_chunks(
         logger.warning("No valid embeddings produced for %d chunks", len(chunks))
         return 0
 
-    upserted = qdrant_client.upsert_points(points)
+    upserted = await asyncio.to_thread(qdrant_client.upsert_points, points)
     logger.info(
         "Upserted %d/%d chunks for %r (%s)",
         upserted, len(chunks), creator, title,
     )
+    if upserted:
+        _register_expert(creator, source_type)
     return upserted
+
+
+def _register_expert(creator: str, source_type: str) -> None:
+    """Record *creator* in the knowledge graph (no-op outside the running app)."""
+    from forge.api.main import get_graph_engine  # api imports this module
+
+    engine = get_graph_engine()
+    if engine is not None:
+        DataSync(engine).register_expert(creator, source_type)

@@ -4,6 +4,7 @@ All HTTP requests and trafilatura calls are mocked.
 """
 import json
 import os
+from pathlib import Path
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch, mock_open
 
@@ -82,9 +83,204 @@ class TestDiscoverSitemap:
         assert urls == []
 
 
+_BASE = "https://blog.example.com"
+
+
+def _site(monkeypatch, pages: dict) -> list:
+    """Serve *pages* in place of the network; return the addresses asked for."""
+    asked = []
+
+    def get(url, **_kwargs):
+        asked.append(url)
+        return MagicMock(ok=url in pages, text=pages.get(url, ""))
+
+    monkeypatch.setattr("forge.ingest.blog_scraper.safe_get", get)
+    return asked
+
+
+def test_one_discovery_reads_a_bounded_number_of_sitemaps(monkeypatch, caplog):
+    pages = {f"{_BASE}/sitemap.xml": "".join(
+        f"<loc>{_BASE}/sitemap-{n}.xml</loc>" for n in range(1000))}
+    pages.update({f"{_BASE}/sitemap-{n}.xml": f"<loc>{_BASE}/post-{n}</loc>"
+                  for n in range(1000)})
+    asked = _site(monkeypatch, pages)
+
+    urls = _discover_sitemap(_BASE)
+
+    assert len(asked) == 1 + 500  # robots.txt, then the sitemaps
+    assert f"{_BASE}/post-0" in urls
+    assert "limit" in caplog.text
+
+
+def test_sitemaps_named_in_robots_txt_count_toward_the_same_limit(monkeypatch):
+    robots = "".join(f"Sitemap: {_BASE}/s{n}.xml\n" for n in range(1000))
+    asked = _site(monkeypatch, {f"{_BASE}/robots.txt": robots})
+
+    _discover_sitemap(_BASE)
+
+    assert len(asked) == 1 + 500
+
+
+def test_years_of_monthly_sitemaps_are_all_read(monkeypatch):
+    pages = {f"{_BASE}/sitemap.xml": "".join(
+        f"<loc>{_BASE}/sitemap-{n}.xml</loc>" for n in range(120))}
+    pages.update({f"{_BASE}/sitemap-{n}.xml": f"<loc>{_BASE}/post-{n}</loc>"
+                  for n in range(120)})
+    _site(monkeypatch, pages)
+
+    assert len(_discover_sitemap(_BASE)) == 120
+
+
+def test_a_sitemap_named_twice_is_read_once(monkeypatch):
+    # /sitemap.xml often redirects to the index, and robots.txt names one too.
+    index = "".join(f"<loc>{_BASE}/sitemap-{n}.xml</loc>" for n in range(3))
+    pages = {f"{_BASE}/robots.txt": f"Sitemap: {_BASE}/sitemap-0.xml\n",
+             f"{_BASE}/sitemap.xml": index, f"{_BASE}/sitemap_index.xml": index}
+    pages.update({f"{_BASE}/sitemap-{n}.xml": f"<loc>{_BASE}/post-{n}</loc>"
+                  for n in range(3)})
+    asked = _site(monkeypatch, pages)
+
+    urls = _discover_sitemap(_BASE)
+
+    assert len(asked) == len(set(asked))
+    assert urls == [f"{_BASE}/post-{n}" for n in range(3)]
+
+
+def test_a_sitemap_index_named_twice_is_still_expanded(monkeypatch):
+    # First met inside an index, where it is not expanded, then in robots.txt.
+    _site(monkeypatch, {
+        f"{_BASE}/robots.txt": f"Sitemap: {_BASE}/blog/sitemap.xml\n",
+        f"{_BASE}/sitemap.xml": f"<loc>{_BASE}/blog/sitemap.xml</loc>",
+        f"{_BASE}/blog/sitemap.xml": f"<loc>{_BASE}/blog/sitemap-1.xml</loc>",
+        f"{_BASE}/blog/sitemap-1.xml": f"<loc>{_BASE}/post-1</loc>",
+    })
+
+    assert f"{_BASE}/post-1" in _discover_sitemap(_BASE)
+
+
+def test_an_address_too_long_for_a_sitemap_is_not_kept(monkeypatch):
+    # Otherwise the limits on how many addresses are kept do not bound memory.
+    longest = f"{_BASE}/".ljust(2047, "a")
+    too_long = longest + "a"
+    _site(monkeypatch, {
+        f"{_BASE}/sitemap.xml": f"<loc>{too_long}</loc><loc>{_BASE}/sitemap-1.xml</loc>",
+        f"{_BASE}/sitemap-1.xml": f"<loc>{too_long}</loc><loc>{longest}</loc>",
+    })
+
+    assert _discover_sitemap(_BASE) == [longest]
+
+
+def test_one_discovery_keeps_a_bounded_number_of_addresses(monkeypatch, caplog):
+    listed = "".join(f"<loc>{_BASE}/post-{n}</loc>" for n in range(60_000))
+    _site(monkeypatch, {f"{_BASE}/sitemap_index.xml": listed})  # the last one read
+
+    assert len(_discover_sitemap(_BASE)) == 50_000
+    assert "limit" in caplog.text
+
+
+def test_a_sitemap_listed_by_an_index_keeps_a_bounded_number_of_addresses(monkeypatch, caplog):
+    listed = "".join(f"<loc>{_BASE}/post-{n}</loc>" for n in range(60_000))
+    _site(monkeypatch, {
+        f"{_BASE}/sitemap_index.xml": f"<loc>{_BASE}/sitemap-1.xml</loc>",
+        f"{_BASE}/sitemap-1.xml": listed,
+    })
+
+    assert len(_discover_sitemap(_BASE)) == 50_000
+    assert "limit" in caplog.text
+
+
+def test_a_repeated_address_takes_one_place_toward_the_limit(monkeypatch):
+    # One file read under two spellings must not use up the room for the next.
+    pages = "".join(f"<loc>{_BASE}/page-{n}</loc>" for n in range(30_000))
+    _site(monkeypatch, {
+        f"{_BASE}/robots.txt": f"Sitemap: {_BASE}/www.xml\nSitemap: {_BASE}/blog.xml\n",
+        f"{_BASE}/sitemap.xml": pages,
+        f"{_BASE}/www.xml": pages,
+        f"{_BASE}/blog.xml": f"<loc>{_BASE}/post-1</loc>",
+    })
+
+    urls = _discover_sitemap(_BASE)
+
+    assert f"{_BASE}/post-1" in urls
+    assert len(urls) == 30_001
+
+
+def test_no_more_sitemaps_are_asked_for_once_the_addresses_are_full(monkeypatch, caplog):
+    full = "".join(f"<loc>{_BASE}/post-{n}</loc>" for n in range(50_000))
+    asked = _site(monkeypatch, {
+        f"{_BASE}/robots.txt": f"Sitemap: {_BASE}/later.xml\n",
+        f"{_BASE}/sitemap.xml": full,
+    })
+
+    _discover_sitemap(_BASE)
+
+    assert asked == [f"{_BASE}/robots.txt", f"{_BASE}/sitemap.xml"]
+    assert "limit" in caplog.text
+
+
+def test_an_index_is_not_read_further_once_the_addresses_are_full(monkeypatch):
+    full = "".join(f"<loc>{_BASE}/post-{n}</loc>" for n in range(50_000))
+    asked = _site(monkeypatch, {
+        f"{_BASE}/sitemap.xml": f"<loc>{_BASE}/sitemap-1.xml</loc><loc>{_BASE}/sitemap-2.xml</loc>",
+        f"{_BASE}/sitemap-1.xml": full,
+    })
+
+    _discover_sitemap(_BASE)
+
+    assert f"{_BASE}/sitemap-2.xml" not in asked
+
+
+def test_only_the_first_500_kib_of_robots_txt_is_read(monkeypatch):
+    # RFC 9309 asks crawlers to read at least that much.
+    padding = "# padding\n" * 60_000
+    robots = f"Sitemap: {_BASE}/early.xml\n{padding}Sitemap: {_BASE}/late.xml\n"
+    asked = _site(monkeypatch, {f"{_BASE}/robots.txt": robots})
+
+    _discover_sitemap(_BASE)
+
+    assert f"{_BASE}/early.xml" in asked
+    assert f"{_BASE}/late.xml" not in asked
+
+
 # ---------------------------------------------------------------------------
 # Discovery -- RSS
 # ---------------------------------------------------------------------------
+
+
+def test_feeds_keep_a_bounded_number_of_addresses(monkeypatch, caplog):
+    listed = "".join(f"<link>{_BASE}/post-{n}</link>" for n in range(60_000))
+    asked = _site(monkeypatch, {f"{_BASE}/feed": listed})
+
+    assert len(_discover_rss(_BASE)) == 50_000
+    assert asked == [f"{_BASE}/feed"]  # the other feeds would add nothing
+    assert "limit" in caplog.text
+
+
+def test_an_atom_feed_keeps_a_bounded_number_of_addresses(monkeypatch):
+    listed = "".join(f'<link href="{_BASE}/post-{n}"/>' for n in range(60_000))
+    _site(monkeypatch, {f"{_BASE}/feed": listed})
+
+    assert len(_discover_rss(_BASE)) == 50_000
+
+
+def test_crawling_keeps_a_bounded_number_of_addresses(monkeypatch, caplog):
+    links = "".join(f'<a href="/blog/{n}">x</a>' for n in range(60_000))
+    _site(monkeypatch, {_BASE: links})
+
+    assert len(_discover_crawl(_BASE)) == 50_000
+    assert caplog.text.count("Stopped reading the links") == 1  # and it stops there
+
+
+def test_feeds_and_links_drop_addresses_too_long_to_be_real(monkeypatch):
+    longest = f"{_BASE}/blog/".ljust(2047, "a")
+    too_long = longest + "a"
+    _site(monkeypatch, {
+        f"{_BASE}/feed": f'<link>{too_long}</link><link href="{too_long}"/><link>{longest}</link>',
+        _BASE: f'<a href="{too_long}">x</a><a href="{longest}">x</a>',
+    })
+
+    assert _discover_rss(_BASE) == [longest]
+    assert _discover_crawl(_BASE) == [longest]
 
 
 class TestDiscoverRss:
@@ -349,7 +545,7 @@ class TestScrapeBlog:
     @patch("forge.ingest.blog_scraper.ingest_chunks", new_callable=AsyncMock, return_value=3)
     @patch("forge.ingest.blog_scraper.extract_article")
     @patch("forge.ingest.blog_scraper.discover_articles")
-    @patch("forge.ingest.blog_scraper.time.sleep")
+    @patch("forge.ingest.blog_scraper.asyncio.sleep", new_callable=AsyncMock)
     async def test_full_pipeline(self, mock_sleep, mock_discover, mock_extract, mock_ingest):
         """Full pipeline discovers, extracts, and ingests."""
         mock_discover.return_value = ["https://a.com/blog/1"]
@@ -382,7 +578,7 @@ class TestScrapeBlog:
     @pytest.mark.asyncio
     @patch("forge.ingest.blog_scraper.extract_article", return_value=None)
     @patch("forge.ingest.blog_scraper.discover_articles", return_value=["https://a.com/1"])
-    @patch("forge.ingest.blog_scraper.time.sleep")
+    @patch("forge.ingest.blog_scraper.asyncio.sleep", new_callable=AsyncMock)
     async def test_extraction_failure_skipped(self, mock_sleep, mock_discover, mock_extract):
         """Failed extractions are counted as skipped."""
         source = {"url": "https://a.com", "name": "Test", "creator": "alice"}
@@ -395,7 +591,7 @@ class TestScrapeBlog:
     @patch("forge.ingest.blog_scraper.ingest_chunks", new_callable=AsyncMock, return_value=2)
     @patch("forge.ingest.blog_scraper.extract_article")
     @patch("forge.ingest.blog_scraper.discover_articles")
-    @patch("forge.ingest.blog_scraper.time.sleep")
+    @patch("forge.ingest.blog_scraper.asyncio.sleep", new_callable=AsyncMock)
     async def test_pii_scrubbing_applied(self, mock_sleep, mock_discover, mock_extract, mock_ingest):
         """PII is scrubbed before ingestion."""
         mock_discover.return_value = ["https://a.com/1"]
@@ -420,7 +616,7 @@ class TestScrapeBlog:
     @patch("forge.ingest.blog_scraper.ingest_chunks", new_callable=AsyncMock, return_value=2)
     @patch("forge.ingest.blog_scraper.extract_article")
     @patch("forge.ingest.blog_scraper.discover_articles")
-    @patch("forge.ingest.blog_scraper.time.sleep")
+    @patch("forge.ingest.blog_scraper.asyncio.sleep", new_callable=AsyncMock)
     async def test_dedup_by_content_hash(self, mock_sleep, mock_discover, mock_extract, mock_ingest):
         """Duplicate content is skipped via content hash."""
         same_text = "Identical article content. " * 20
@@ -500,3 +696,24 @@ class TestSourceManagement:
             loaded = load_sources()
         assert len(loaded) == 1
         assert loaded[0]["url"] == "https://blog.example.com"
+
+
+def test_sources_are_kept_on_the_data_volume():
+    # The package folder is part of the image, so a rebuild discards it.
+    from forge import config
+    from forge.ingest import blog_scraper
+
+    assert blog_scraper._SOURCES_PATH == Path(config.DATA_DIR) / "sources.json"
+
+
+def test_sources_saved_in_the_old_place_are_kept(tmp_path, monkeypatch):
+    from forge.ingest import blog_scraper
+
+    old = tmp_path / "old.json"
+    old.write_text('[{"url": "https://a.example", "name": "A", "creator": "a"}]')
+    monkeypatch.setattr(blog_scraper, "_SOURCES_PATH", tmp_path / "data" / "sources.json")
+    monkeypatch.setattr(blog_scraper, "_OLD_SOURCES_PATH", old, raising=False)
+
+    add_source(url="https://b.example", name="B", creator="b")
+
+    assert [source["name"] for source in load_sources()] == ["A", "B"]

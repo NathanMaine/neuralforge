@@ -19,9 +19,9 @@ PASS=0
 WARN=0
 FAIL=0
 
-pass()  { echo -e "  ${GREEN}[PASS]${NC} $1"; ((PASS++)); }
-warn()  { echo -e "  ${YELLOW}[WARN]${NC} $1"; ((WARN++)); }
-fail()  { echo -e "  ${RED}[FAIL]${NC} $1"; ((FAIL++)); }
+pass()  { echo -e "  ${GREEN}[PASS]${NC} $1"; PASS=$((PASS + 1)); }
+warn()  { echo -e "  ${YELLOW}[WARN]${NC} $1"; WARN=$((WARN + 1)); }
+fail()  { echo -e "  ${RED}[FAIL]${NC} $1"; FAIL=$((FAIL + 1)); }
 
 echo ""
 echo -e "${BOLD}${CYAN}  NeuralForge Preflight Check${NC}"
@@ -45,7 +45,7 @@ fi
 echo -e "${BOLD}VRAM${NC}"
 if command -v nvidia-smi &>/dev/null; then
     VRAM_MB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1)
-    if [ -n "$VRAM_MB" ]; then
+    if [[ "$VRAM_MB" =~ ^[0-9]+$ ]]; then
         VRAM_GB=$((VRAM_MB / 1024))
         if [ "$VRAM_GB" -ge 16 ]; then
             pass "VRAM: ${VRAM_GB}GB (minimum 16GB)"
@@ -55,7 +55,7 @@ if command -v nvidia-smi &>/dev/null; then
             fail "VRAM: ${VRAM_GB}GB — minimum 16GB required"
         fi
     else
-        warn "Could not query VRAM"
+        warn "Could not query VRAM (unified-memory GPUs such as GB10 report none)"
     fi
 else
     fail "Cannot check VRAM — nvidia-smi not available"
@@ -77,7 +77,7 @@ fi
 # ── 4. Docker ─────────────────────────────────────────────
 echo -e "${BOLD}Docker${NC}"
 if command -v docker &>/dev/null; then
-    DOCKER_VERSION=$(docker --version 2>/dev/null | grep -oP '\d+\.\d+\.\d+' | head -1)
+    DOCKER_VERSION=$(docker --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
     if [ -n "$DOCKER_VERSION" ]; then
         pass "Docker: v$DOCKER_VERSION"
     else
@@ -160,7 +160,15 @@ fi
 
 # ── 9. Port Availability ─────────────────────────────────
 echo -e "${BOLD}Ports${NC}"
-PORTS=(8090 8000 8001 6333)
+# As with docker compose: a value set in the shell wins, then one in .env.
+setting() {
+    local value="${!1:-}"
+    if [ -z "$value" ] && [ -f .env ]; then
+        value=$(grep -E "^$1=" .env | tail -1 | cut -d= -f2- | sed 's/#.*//' | tr -d "\"' \r" || true)
+    fi
+    echo "${value:-$2}"
+}
+PORTS=("$(setting NEURALFORGE_PORT 8090)" "$(setting NIM_PORT 8000)" "$(setting TRITON_HTTP_PORT 8001)" "$(setting QDRANT_HTTP_PORT 6333)")
 PORT_NAMES=("NeuralForge API" "NIM LLM" "Triton HTTP" "Qdrant")
 for i in "${!PORTS[@]}"; do
     PORT=${PORTS[$i]}

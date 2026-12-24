@@ -1,241 +1,95 @@
 # NeuralForge Ingestion Guide
 
-How to feed your data into NeuralForge. Every source goes through the same pipeline: extract, scrub PII, chunk, embed, and store with graph edges.
+Every source goes through the same steps: extract text, mask PII, chunk, embed, store.
 
----
+If your server uses `NEURALFORGE_API_KEY`, add `-H "X-API-Key: $NEURALFORGE_API_KEY"` to the `curl` commands. The example scripts read the variable themselves.
 
-## Supported Sources
+## Supported sources
 
-| Source | Method | What Gets Extracted |
+| Source | Route | Input |
 |:---|:---|:---|
-| Blog/website | URL crawling | Article text via trafilatura |
-| YouTube channel | Channel URL | Video transcripts |
-| arXiv papers | Author or query search | PDF text extraction |
-| Local documents | File upload | PDF, DOCX, TXT, MD, HTML, CSV |
-| Conversation exports | File upload | Claude, ChatGPT, Slack JSON/CSV |
-| Media files | File upload | Transcripts via Whisper (MP3, MP4, WAV, etc.) |
+| Blog or website | `POST /api/ingest/blog` | A public URL |
+| Documents | `POST /api/ingest/documents` | PDF, DOCX, TXT, MD, HTML, CSV |
+| Conversation exports | `POST /api/ingest/conversations` | Claude, ChatGPT, Slack, JSONL, Markdown |
+| Live chat messages | `POST /api/ingest/auto-capture` | A JSON list of messages |
 
----
+There is no YouTube, arXiv or audio and video ingestion.
 
-## Ingestion Pipeline
-
-Every piece of content flows through the same pipeline:
-
-```
-Source Content
-    |
-    v
-1. [Extraction] ──> Raw text from HTML/PDF/DOCX/transcript
-    |
-    v
-2. [PII Scrubbing] ──> Remove emails, phone numbers, SSNs, addresses
-    |
-    v
-3. [Chunking] ──> Semantic boundary detection with configurable overlap
-    |
-    v
-4. [Embedding] ──> 768-dim vectors via Triton (batched, cached)
-    |
-    v
-5. [Upsert] ──> Atomic write to Qdrant (vectors) + Graph Store (nodes/edges)
-```
-
----
-
-## Blog Ingestion
-
-NeuralForge discovers blog posts through multiple strategies:
-
-1. **RSS/Atom feed** -- fastest, most reliable
-2. **Sitemap** -- `sitemap.xml` parsing
-3. **Link crawling** -- follows internal links from the homepage
-
-### API
+## Blog
 
 ```bash
-curl -X POST http://localhost:8090/api/v1/ingest -H "Content-Type: application/json" \
-  -d '{
-    "source_type": "blog",
-    "source_url": "https://timdettmers.com",
-    "expert_name": "Tim Dettmers",
-    "tags": ["quantization", "ml"],
-    "options": {
-      "max_pages": 50,
-      "respect_robots_txt": true,
-      "request_delay": 1.5
-    }
-  }'
+curl -X POST http://localhost:8090/api/ingest/blog \
+  -H "Content-Type: application/json" \
+  -d '{"url": "https://timdettmers.com", "name": "Tim Dettmers", "creator": "Tim Dettmers", "max_articles": 50}'
 ```
 
-### CLI
-
 ```bash
-python examples/ingest_blog.py --url "https://timdettmers.com" --expert "Tim Dettmers" --max-pages 50
+python examples/ingest_blog.py --url "https://timdettmers.com" --expert "Tim Dettmers" --max-articles 50
 ```
 
-### Options
+Articles are discovered from the feed, the sitemap or links on the page (`strategy`, default `auto`). The call returns when the scrape has finished. Only public `http` and `https` addresses are fetched, and every redirect is checked again. URLs with credentials, or with a host name that does not resolve, are refused. `robots.txt` is read to find sitemaps; its crawl rules are not enforced, so check a site's terms before scraping it. `SCRAPE_REQUEST_DELAY` (default 1.5 seconds) and `SCRAPE_REQUEST_TIMEOUT` (default 15) control pacing.
 
-| Option | Default | Description |
-|:---|:---|:---|
-| `max_pages` | 50 | Maximum articles to crawl |
-| `respect_robots_txt` | true | Honor robots.txt directives |
-| `request_delay` | 1.5 | Seconds between requests |
-| `extract_links` | true | Follow internal links |
-
----
-
-## YouTube Ingestion
-
-Extracts transcripts from YouTube videos.
-
-### API
+To scrape a source daily at 2 AM, register it:
 
 ```bash
-curl -X POST http://localhost:8090/api/v1/ingest -H "Content-Type: application/json" \
-  -d '{
-    "source_type": "youtube",
-    "source_url": "https://www.youtube.com/@3Blue1Brown",
-    "expert_name": "Grant Sanderson",
-    "options": {
-      "max_videos": 50,
-      "extract_transcripts": true
-    }
-  }'
+curl -X POST http://localhost:8090/api/ingest/sources \
+  -H "Content-Type: application/json" \
+  -d '{"url": "https://timdettmers.com", "name": "Tim Dettmers", "creator": "Tim Dettmers"}'
 ```
 
-### CLI
+The list is kept in `data/sources.json` (under `DATA_DIR`). Docker Compose puts that directory on the `forge-data` volume, so the list survives rebuilding the container.
+
+A page, feed or sitemap larger than `MAX_FETCH_MB` (20 MB after unpacking) is skipped, with a warning in the log. So is one sent with `br`, `deflate` or stacked compression: only gzip is asked for. One sitemap discovery reads at most 500 sitemaps and keeps at most 50,000 addresses.
+
+## Documents
 
 ```bash
-python examples/ingest_youtube.py --channel "3Blue1Brown" --name "Grant Sanderson"
-```
-
----
-
-## arXiv Ingestion
-
-Search by author or topic, download PDFs, extract text.
-
-### By Author
-
-```bash
-python examples/ingest_arxiv.py --author "Yann LeCun" --max-papers 20
-```
-
-### By Topic
-
-```bash
-python examples/ingest_arxiv.py --query "quantization large language models" --expert "Quantization Research"
-```
-
----
-
-## Document Upload
-
-Upload local files directly. Supported formats:
-
-| Format | Extension | Extraction Method |
-|:---|:---|:---|
-| PDF | `.pdf` | PyMuPDF text extraction |
-| Word | `.docx` | python-docx |
-| Text | `.txt`, `.md` | Direct read |
-| HTML | `.html` | trafilatura |
-| CSV | `.csv` | Row-based chunking |
-| JSON | `.json` | Structured extraction |
-
-### API
-
-```bash
-curl -X POST http://localhost:8090/api/v1/ingest/upload \
+curl -X POST http://localhost:8090/api/ingest/documents \
   -F "file=@paper.pdf" \
-  -F "expert_name=Research Team" \
-  -F "tags=ml,research"
+  -F "creator=Research Team" \
+  -F "title=Optional title"
 ```
-
-### CLI (Batch)
 
 ```bash
 python examples/ingest_documents.py --folder ./papers --expert "Research Team" --recursive
 ```
 
----
+Without a title, the document's own title is used, then the file name.
 
-## Conversation Mining
-
-NeuralForge can mine conversation exports for knowledge:
-
-| Source | Format |
-|:---|:---|
-| Claude | JSON export from claude.ai |
-| ChatGPT | JSON export from chat.openai.com |
-| Slack | CSV or JSON export |
-
-Conversations are parsed into chunks and relationship edges are created between participants and topics discussed.
-
----
-
-## Chunking Strategies
-
-### Semantic Chunking (Default)
-
-Splits on natural boundaries (paragraphs, headings, sentence boundaries) while maintaining context. Configurable overlap ensures no information falls between chunks.
-
-### Fixed-Size Chunking
-
-Splits at exact token counts with overlap. Useful for uniform chunk sizes.
-
-### Configuration
-
-| Parameter | Default | Description |
-|:---|:---|:---|
-| `chunk_strategy` | `semantic` | `semantic` or `fixed` |
-| `chunk_size` | 512 | Target tokens per chunk |
-| `chunk_overlap` | 50 | Overlap tokens between chunks |
-
----
-
-## PII Scrubbing
-
-Before any content is stored, the PII scrubber removes:
-
-- Email addresses
-- Phone numbers (US and international formats)
-- Social Security Numbers
-- Physical addresses (street patterns)
-- Credit card numbers
-
-This runs automatically on all ingested content. It cannot be disabled -- data sovereignty includes protecting personal information in source material.
-
----
-
-## Monitoring Ingestion Jobs
-
-### Check Job Status
+## Conversations
 
 ```bash
-curl http://localhost:8090/api/v1/ingest/{job_id}
+curl -X POST http://localhost:8090/api/ingest/conversations \
+  -F "file=@export.json" \
+  -F "creator=Team Chat"
 ```
 
-### List All Jobs
+The format is detected; pass `fmt` to override it.
 
-```bash
-curl http://localhost:8090/api/v1/ingest
-```
+## Responses and retries
 
-### Job States
+Ingestion is synchronous. The response counts what was stored and what failed.
 
-| Status | Meaning |
-|:---|:---|
-| `pending` | Queued, waiting to start |
-| `running` | Actively processing |
-| `completed` | Successfully finished |
-| `failed` | Error occurred (check `error_message`) |
+- `200` with `failed` above zero: part of the content was stored.
+- `400`: nothing usable in the file, or a URL the server will not fetch.
+- `502`: there was content and none of it was stored. Check Triton and Qdrant, then retry.
 
----
+Retrying is safe: point IDs come from the content, so a repeat overwrites instead of duplicating.
 
-## What Happens After Ingestion
+## PII masking
 
-1. **Expert node** created in the knowledge graph (if not already present)
-2. **Concept nodes** extracted from chunk content
-3. **Edges** linking expert to concepts (`expert_in`, `covers`, `authored_by`)
-4. **Discovery worker** (runs every 6 hours) compares the new expert against existing experts to find agreements, disagreements, and shared topics
-5. **Graph PageRank** is recomputed to reflect the new expert's position
+Email addresses, US phone numbers, social security numbers, card numbers and IP addresses are replaced with `[REDACTED]` in text, titles and file names before anything is stored. Web page addresses are kept as they are, so a source can still be opened. These are pattern matches. Names, street addresses and other identifying text are not removed.
+
+## Chunking and embedding
+
+Text is split into chunks of about 500 characters with 50 characters of overlap (in a control catalog, the last chunk of a control can run to 649 so that no short remainder stands alone). Each chunk is embedded as a 768-dimension vector with `nomic-embed-text-v1.5`, in batches.
+
+Document uploads also start a new chunk at each control heading of a catalog: an all-capitals line such as `AC-11 DEVICE LOCK` with `Control:` or a withdrawal note under it. A short control is then kept in one piece.
+
+The document's name (the title you give, otherwise the file name) is embedded with each of its chunks, so that a question naming the document can find a passage from the middle of it. The name is not added to the stored text.
+
+Documents uploaded before this behavior keep their old vectors until uploaded again, which updates them in place. A catalog with control headings is now cut differently, so uploading it into the same collection adds new chunks beside the old ones. Load such a catalog into a new collection.
+
+## What happens in the graph
+
+Ingestion adds the creator as an expert node. It does not create concept nodes or link experts to topics. The discovery job, every 6 hours by default, compares pairs of experts and records where they agree, disagree or extend one another.

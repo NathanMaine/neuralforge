@@ -8,10 +8,10 @@
 
 ## Vision
 
-Position NeuralForge as an **OpenShell-native knowledge platform** — deployed inside an OpenShell sandbox with two layers of control:
+Position NeuralForge as an **OpenShell-native knowledge platform**, deployed inside an OpenShell sandbox with two layers of control:
 
-1. **NeMo Guardrails** (content-level) — prompt filtering, output validation, PII scrubbing, hallucination checks. Already built.
-2. **NVIDIA OpenShell** (infrastructure-level) — process isolation, network policy enforcement, privacy-aware inference routing, full audit trail. New integration layer.
+1. **NeMo Guardrails** (content-level): input check, optional topic limit, PII masking and an attribution check. Already built.
+2. **NVIDIA OpenShell** (infrastructure-level): process isolation, network policy enforcement, privacy-aware inference routing, full audit trail. New integration layer.
 
 This gives users defense-in-depth: even if an agent or prompt injection compromises application-level guardrails, the infrastructure-level controls remain outside the agent's reach.
 
@@ -21,7 +21,7 @@ This gives users defense-in-depth: even if an agent or prompt injection compromi
 
 ### The Problem
 
-NeuralForge already enforces content-level safety via NeMo Guardrails. But as usage grows toward agentic workflows — ingestion agents crawling sources, spawning sub-agents for parsing, installing new skills — the threat model changes:
+NeuralForge already enforces content-level safety via NeMo Guardrails. But as usage grows toward agentic workflows, ingestion agents crawling sources, spawning sub-agents for parsing, installing new skills, the threat model changes:
 
 - Long-running agents with shell access and accumulated context
 - Sub-agents that can inherit permissions they shouldn't have
@@ -34,41 +34,44 @@ OpenShell's out-of-process policy enforcement wraps NeuralForge's runtime. The a
 
 | Layer | Tool | Controls |
 |:------|:-----|:---------|
-| **Content** | NeMo Guardrails | Prompt filtering, topicality enforcement, PII scrubbing, output validation, hallucination checks |
+| **Content** | NeMo Guardrails | Input check, optional topic limit, PII masking, attribution check |
 | **Infrastructure** | OpenShell | Process sandboxing, filesystem/network policy, inference routing, credential isolation, audit trail |
 
 ---
 
 ## Integration Architecture
 
+```mermaid
+flowchart TD
+  subgraph sandbox["OpenShell sandbox (proposed, not built)"]
+    policy["Policy engine"]
+    router["Privacy router"]
+    subgraph stack["NeuralForge (existing stack)"]
+      api["API with NeMo Guardrails"]
+      nim["NIM"]
+      triton["Triton"]
+      qdrant[("Qdrant")]
+    end
+  end
+  policy --> router
+  router --> api
+  api --> nim
+  api --> triton
+  api --> qdrant
 ```
-┌─────────────────────────────────────────────────────┐
-│  OpenShell Sandbox                                  │
-│  ┌───────────────────────────────────────────────┐  │
-│  │  Policy Engine                                │  │
-│  │  - Filesystem: read-only except /data/ingest  │  │
-│  │  - Network: allow localhost:8000-8090, 6333   │  │
-│  │  - Process: no unverified binary execution    │  │
-│  │  - Audit: log every allow/deny decision       │  │
-│  └───────────────────────────────────────────────┘  │
-│                                                     │
-│  ┌───────────────────────────────────────────────┐  │
-│  │  Privacy Router                               │  │
-│  │  - Compliance queries → local NIM (on-device) │  │
-│  │  - General queries → policy-permitted models  │  │
-│  │  - PII-flagged content → NEVER routes to cloud│  │
-│  └───────────────────────────────────────────────┘  │
-│                                                     │
-│  ┌───────────────────────────────────────────────┐  │
-│  │  NeuralForge (existing stack)                 │  │
-│  │  ┌─────────┐ ┌─────┐ ┌──────┐ ┌───────┐     │  │
-│  │  │ API     │ │ NIM │ │Triton│ │ Qdrant│     │  │
-│  │  │ +NeMo   │ │     │ │      │ │       │     │  │
-│  │  │ Guards  │ │     │ │      │ │       │     │  │
-│  │  └─────────┘ └─────┘ └──────┘ └───────┘     │  │
-│  └───────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────┘
-```
+
+**Policy engine (proposed):**
+
+- Filesystem: read-only except `/data/ingest`
+- Network: allow localhost ports 8000 to 8090 and 6333
+- Process: no unverified binary execution
+- Audit: log every allow and deny decision
+
+**Privacy router (proposed):**
+
+- Compliance queries go to the local NIM
+- General queries go to models the policy permits
+- Content flagged as containing personal data never goes to a cloud model
 
 ---
 
@@ -104,7 +107,7 @@ This should launch the full NeuralForge stack (4 containers) inside an isolated 
 
 ### Phase 3: Agentic Workflow Governance
 
-- Wrap ingestion agents (blog, YouTube, arXiv crawlers) in scoped sub-sandboxes
+- Wrap ingestion agents in scoped sub-sandboxes (blog ingestion exists today; YouTube and arXiv ingestion are not built)
 - Define per-agent permission policies (e.g., arXiv agent gets network access to arxiv.org only)
 - Skill verification for any new tools agents install at runtime
 - Live policy updates as new ingestion sources are added
@@ -119,7 +122,7 @@ This should launch the full NeuralForge stack (4 containers) inside an isolated 
 
 ## Key Differentiator
 
-No other open-source knowledge platform offers both content-level AND infrastructure-level AI safety as a single deployment. This positions NeuralForge uniquely for:
+The aim is content-level and infrastructure-level AI safety in a single deployment. That would serve:
 
 - **Regulated industries** (defense, healthcare, finance) where proving data containment matters
 - **Enterprise teams** deploying agentic knowledge workflows that need governance

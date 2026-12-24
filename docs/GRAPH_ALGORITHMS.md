@@ -10,7 +10,18 @@ NeuralForge maintains a directed knowledge graph where:
 - **Nodes** represent experts, concepts, techniques, tools, datasets, models, papers, and institutions
 - **Edges** represent relationships (18 types) with temporal validity, confidence scores, and provenance
 
-Graph algorithms run on the GPU via cuGraph when available, with automatic networkx fallback for CPU-only environments.
+PageRank and community detection call cuGraph when it is installed and can use a GPU (checked once at startup), and networkx otherwise. BFS traversal, shortest path and the other graph lookups run in Python over the stored edges, on the CPU.
+
+```mermaid
+flowchart TD
+  start["API starts"] --> imports{"cudf and cugraph import?"}
+  imports -- "no" --> cpu["PageRank and communities on networkx"]
+  imports -- "yes" --> probe{"A two-node PageRank runs?"}
+  probe -- "no: warning in the log" --> cpu
+  probe -- "yes" --> gpu["PageRank and communities on cuGraph"]
+```
+
+On a DGX Spark, cuGraph's PageRank and community results matched networkx on an unweighted example graph (`scripts/gpu_check.py`).
 
 ---
 
@@ -33,23 +44,37 @@ This means an expert with high PageRank AND many edges related to a specific top
 ### API
 
 ```bash
-# Topic-specific authority ranking
-curl "http://localhost:8090/api/v1/graph/authority?topic=quantization&limit=10"
+# Topic-specific authority ranking (experts linked to matching concept nodes)
+curl "http://localhost:8090/api/graph/experts-for?topic=quantization"
 
 # Global PageRank scores
-curl "http://localhost:8090/api/v1/graph/pagerank"
+curl "http://localhost:8090/api/graph/pagerank"
 ```
 
 ### Example Output
 
-```
-Expert Authority Rankings: "quantization"
+Recorded with `python3 scripts/demo/graph_examples.py`, which puts invented people into a temporary graph, on the `networkx` backend.
 
-  Rank   Expert                         Score        Edges
-  ----   ------                         -----        -----
-  1      Tim Dettmers                   0.042318     12
-  2      Elias Frantar                  0.031205     8
-  3      Song Han                       0.028901     7
+```bash
+curl -s "http://localhost:8090/api/graph/experts-for?topic=quantization" | jq '{topic, rankings: [.rankings[] | {expert_name, score, edge_count}]}'
+```
+
+```json
+{
+  "topic": "quantization",
+  "rankings": [
+    {
+      "expert_name": "Alex Rivera",
+      "score": 0.2551402851172666,
+      "edge_count": 2
+    },
+    {
+      "expert_name": "Jordan Taylor",
+      "score": 0.13212407000728138,
+      "edge_count": 1
+    }
+  ]
+}
 ```
 
 ### Implementation
@@ -80,36 +105,43 @@ Discovers natural expert clusters:
 ### API
 
 ```bash
-curl "http://localhost:8090/api/v1/graph/communities"
+curl "http://localhost:8090/api/graph/communities"
 ```
 
 ### Example Output
 
+From the same run. Community numbers and member order can change between runs, so the filter sorts them.
+
+```bash
+curl -s "http://localhost:8090/api/graph/communities" | jq '{num_communities, total_nodes, communities: ([.communities[] | [.[].name] | sort] | sort)}'
 ```
-Detected 4 communities (23 nodes total):
 
-  Community 0 (8 members):
-    - Geoffrey Hinton
-    - Yann LeCun
-    - Yoshua Bengio
-    - Ilya Sutskever
-
-  Community 1 (6 members):
-    - Tim Dettmers
-    - Elias Frantar
-    - Song Han
-
-  Community 2 (5 members):
-    - Andrej Karpathy
-    - Grant Sanderson
-    - Jeremy Howard
+```json
+{
+  "num_communities": 2,
+  "total_nodes": 8,
+  "communities": [
+    [
+      "4-bit quantization",
+      "Alex Rivera",
+      "Jordan Taylor",
+      "Sam Okafor",
+      "quantization"
+    ],
+    [
+      "Casey Morgan",
+      "Riley Chen",
+      "retrieval"
+    ]
+  ]
+}
 ```
 
 ### Implementation
 
 ```python
-# cuGraph path (GPU)
-partitions, modularity = cugraph.louvain(graph)
+# cuGraph path (GPU): Louvain only accepts an undirected graph
+partitions, modularity = cugraph.louvain(undirected_graph)
 
 # networkx path (CPU fallback)
 communities = nx.community.louvain_communities(graph.to_undirected(), seed=42)
@@ -121,7 +153,7 @@ communities = nx.community.louvain_communities(graph.to_undirected(), seed=42)
 
 ### What It Does
 
-Breadth-first search walks the graph from a starting node, visiting all reachable nodes up to a specified depth.
+Breadth-first search walks the graph from a starting node, visiting all reachable nodes up to a specified depth. It does not use cuGraph: it runs in Python over the stored edges, on the CPU.
 
 ### NeuralForge Use: Context Enrichment
 
@@ -140,7 +172,7 @@ Traversals can be filtered by:
 ### API
 
 ```bash
-curl "http://localhost:8090/api/v1/graph/traverse?node_id=abc123&depth=2&edge_types=agrees_with,contradicts"
+curl "http://localhost:8090/api/graph/traverse?node_id=abc123&depth=2&edge_types=agrees_with,contradicts"
 ```
 
 ### Implementation
@@ -172,7 +204,7 @@ Finds the shortest directed path between two nodes in the graph.
 ### API
 
 ```bash
-curl "http://localhost:8090/api/v1/graph/path?source=node_a&target=node_b"
+curl "http://localhost:8090/api/graph/shortest-path?source=node_a&target=node_b"
 ```
 
 ### Implementation
@@ -201,25 +233,31 @@ Scans the graph for conflicting edges -- places where one expert contradicts ano
 
 ```bash
 # All contradictions
-curl "http://localhost:8090/api/v1/graph/contradictions"
+curl "http://localhost:8090/api/graph/contradictions"
 
 # Topic-filtered
-curl "http://localhost:8090/api/v1/graph/contradictions?topic=quantization"
+curl "http://localhost:8090/api/graph/contradictions?topic=quantization"
 ```
 
 ### Example Output
 
+From the same run. The topic filter matches an endpoint's name, or the topic and summary that discovery records on an edge.
+
+```bash
+curl -s "http://localhost:8090/api/graph/contradictions?topic=quantization" | jq '{count, contradictions: [.contradictions[] | {explanation, edge_a: .edge_a.edge_type, edge_b: .edge_b.edge_type}]}'
 ```
-Found 2 contradictions on 'quantization':
 
-  1. Contradiction between contradicts and agrees_with
-     Edge A: Tim Dettmers --[contradicts]--> Song Han
-     Edge B: Elias Frantar --[agrees_with]--> Tim Dettmers
-     Confidence: 0.87
-
-  2. Explicit incompatible_with relationship
-     Edge A: Method A --[incompatible_with]--> Method B
-     Confidence: 0.92
+```json
+{
+  "count": 1,
+  "contradictions": [
+    {
+      "explanation": "Contradiction between contradicts and agrees_with",
+      "edge_a": "contradicts",
+      "edge_b": "agrees_with"
+    }
+  ]
+}
 ```
 
 ---
@@ -252,10 +290,24 @@ changes = engine.find_changes_since("2025-01-01", topic="LoRA")
 
 Every 6 hours (configurable), the discovery worker:
 
-1. Selects pairs of experts with shared topics
-2. Retrieves relevant chunks from Qdrant for each expert
-3. Sends paired excerpts to NIM for relationship classification
-4. Creates graph edges for relationships above the confidence floor (default 0.6)
+```mermaid
+flowchart TD
+  timer["Every DISCOVERY_INTERVAL_HOURS (default 6)"] --> pairs["Sample up to 20 expert pairs that discovery has not linked"]
+  pairs --> closest["Find their closest two passages"]
+  closest --> similar{"Similarity at least 0.65?"}
+  similar -- "no" --> skip["Skip the pair"]
+  similar -- "yes" --> classify["Model server classifies the two passages"]
+  classify -- "no answer" --> failed["Count an error"]
+  classify -- "answer" --> accept{"agrees, disagrees or extends, confidence at least 0.6?"}
+  accept -- "no" --> skip
+  accept -- "yes" --> edge["Add an edge: agrees_with, contradicts or related_to"]
+```
+
+1. Takes a random sample of expert pairs that are not yet linked
+2. Compares a sample of up to 20 passages from the first expert with the second expert's passages, and keeps the closest pair
+3. Skips the pair if the two passages are less similar than `DISCOVERY_MIN_SIMILARITY` (default 0.65)
+4. Sends the two passages to NIM for relationship classification
+5. Creates graph edges for relationships above the confidence floor (default 0.6)
 
 ### Classification Types
 
@@ -263,7 +315,7 @@ Every 6 hours (configurable), the discovery worker:
 |:---|:---|
 | `agrees` | `agrees_with` |
 | `disagrees` | `contradicts` |
-| `extends` | `derived_from` |
+| `extends` | `related_to` |
 | `unrelated` | No edge created |
 
 ### Configuration
@@ -273,19 +325,12 @@ Every 6 hours (configurable), the discovery worker:
 DISCOVERY_INTERVAL_HOURS=6
 DISCOVERY_PAIRS_PER_RUN=20
 DISCOVERY_CONFIDENCE_FLOOR=0.6
+DISCOVERY_MIN_SIMILARITY=0.65
 ```
 
 ---
 
-## Performance: cuGraph vs networkx
+## cuGraph and networkx
 
-| Operation | 1K nodes | 10K nodes | 100K nodes |
-|:---|:---:|:---:|:---:|
-| PageRank (cuGraph) | <1ms | ~5ms | ~50ms |
-| PageRank (networkx) | ~10ms | ~500ms | ~30s |
-| Louvain (cuGraph) | <1ms | ~10ms | ~100ms |
-| Louvain (networkx) | ~50ms | ~2s | ~120s |
-
-*Approximate. Actual performance depends on graph density and GPU model.*
-
-The crossover point where cuGraph becomes faster than networkx is typically around 1,000-5,000 nodes. Below that, networkx overhead is negligible. NeuralForge uses cuGraph by default when available, regardless of graph size, for consistency.
+NeuralForge uses cuGraph when it is installed and can use a GPU, whatever the graph size, and networkx
+otherwise. The two have not been timed against each other here.

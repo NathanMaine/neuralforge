@@ -3,6 +3,7 @@
 Every write to the knowledge base goes through DataSync so that both
 the vector store (Qdrant) and the knowledge graph stay in lockstep.
 """
+import asyncio
 import logging
 import uuid
 from typing import Optional
@@ -98,7 +99,7 @@ class DataSync:
         # Step 3: Upsert to Qdrant
         if points:
             try:
-                upserted = qdrant_client.upsert_points(points)
+                upserted = await asyncio.to_thread(qdrant_client.upsert_points, points)
                 result["chunks_upserted"] = upserted
             except Exception as exc:
                 logger.error("Qdrant upsert failed: %s", exc)
@@ -106,11 +107,22 @@ class DataSync:
                 return result
 
         # Step 4: Ensure expert node exists in graph
-        if not self.graph.has_expert(creator):
-            self.graph.add_expert(creator, source_type=source_type)
-            result["expert_created"] = True
+        result["expert_created"] = self.register_expert(creator, source_type)
 
         return result
+
+    def register_expert(self, creator: str, source_type: str = "document") -> bool:
+        """Ensure *creator* has an expert node, persisting it if newly created.
+
+        Returns ``True`` when a node was created.
+        """
+        created = not self.graph.has_expert(creator)
+        if created:
+            self.graph.add_expert(creator, source_type=source_type)
+        # Also covers a node whose earlier save failed.
+        if created or self.graph.store.unsaved:
+            self.graph.store.save()
+        return created
 
     # ------------------------------------------------------------------
     # Consistency checks

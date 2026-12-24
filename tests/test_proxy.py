@@ -171,6 +171,33 @@ class TestContextInjection:
         assert resp.status_code == 200
 
 
+    def test_a_keyword_match_beyond_the_nearest_ten_reaches_the_model(self, client):
+        # The search page ranks by keyword as well; chat must find what it finds.
+        nearest = [{"text": f"General guidance about systems, part {n}.", "score": 0.8 - n / 1000,
+                    "expert": "NIST", "title": "Controls"} for n in range(14)]
+        wanted = {"text": "AC-11 device lock: initiate a device lock after inactivity.",
+                  "score": 0.7, "expert": "NIST", "title": "Controls"}
+        weak = {"text": "device lock device lock", "score": 0.1, "expert": "NIST",
+                "title": "Controls"}
+        everything = nearest + [wanted, weak]
+
+        def search(vector, limit=10, expert=None):
+            return [dict(hit) for hit in everything[:limit]]
+
+        with patch("forge.core.nim_client.chat_completion", new_callable=AsyncMock,
+                   return_value=_nim_response()) as mock_nim, \
+             patch("forge.core.embeddings.get_embedding", new_callable=AsyncMock,
+                   return_value=[0.1] * 768), \
+             patch("forge.core.qdrant_client.search_vectors", side_effect=search):
+            client.post("/v1/chat/completions", json={"messages": [
+                {"role": "user", "content": "What does the device lock control require?"}]})
+
+        sent = "\n".join(m["content"] for m in mock_nim.call_args.args[0])
+        assert "initiate a device lock" in sent
+        # Keywords do not rescue a passage that is not similar at all.
+        assert "device lock device lock" not in sent
+
+
 class TestGuardrails:
     def test_input_blocked(self, client, mock_guardrails):
         mock_guardrails.enabled = True
@@ -382,7 +409,7 @@ class TestOutputGuardrailsModifiesResponse:
 
 class TestStreamingError:
     def test_streaming_error_yields_error_chunk(self, client):
-        """When streaming raises, the error should be returned as an SSE chunk."""
+        """When streaming raises before any output, the caller gets an error status."""
         async def erroring_stream(*args, **kwargs):
             raise RuntimeError("NIM connection failed")
             yield  # noqa: unreachable -- required to make this function a generator
@@ -396,6 +423,5 @@ class TestStreamingError:
                 },
                 headers={"X-NeuralForge-Bypass": "true"},
             )
-        assert resp.status_code == 200
-        content = resp.text
-        assert "error" in content
+        assert resp.status_code == 502
+        assert "error" in resp.text

@@ -1,5 +1,7 @@
 """Comprehensive tests for forge.ingest.pii_scrubber — 25+ tests."""
 
+import tracemalloc
+
 import pytest
 
 from forge.ingest.pii_scrubber import scrub_pii, detect_pii, PII_PATTERNS
@@ -240,3 +242,57 @@ class TestPiiPatterns:
         import re
         for name, pattern in PII_PATTERNS.items():
             assert isinstance(pattern, re.Pattern), f"{name} is not compiled"
+
+
+class TestStandardsDocumentsStayReadable:
+    """Clause and section numbers in compliance documents are not personal data."""
+
+    def test_dfars_clause_numbers_survive(self):
+        text = ("DFARS 252.204-7012, 252.204-7021 and 252.239-7010 apply. "
+                "Level 1 252.204-7020")
+
+        assert scrub_pii(text) == (text, {})
+
+    def test_phone_numbers_are_still_removed(self):
+        for number in ("(555) 204-7012", "555-204-7012", "555.204.7012",
+                       "252-204-7012", "252.204.7012", "+1 555 204 7012"):
+            scrubbed, counts = scrub_pii(f"Call {number} today")
+
+            assert number not in scrubbed and counts == {"phone": 1}, number
+
+    def test_section_numbers_and_object_identifiers_survive(self):
+        text = "See 4.2.2.1 and 3.1.2.4; the OID is 2.16.840.1.101.3.6.1."
+
+        assert scrub_pii(text) == (text, {})
+
+    def test_addresses_are_still_removed(self):
+        for address in ("10.0.4.93", "192.168.1.1", "172.16.0.5", "127.0.0.1"):
+            scrubbed, counts = scrub_pii(f"The host is {address}.")
+
+            assert address not in scrubbed and counts == {"ip_address": 1}, address
+
+    def test_a_clause_number_in_brackets_survives(self):
+        for text in ("See (252.204-7012).", "the clause(252.204-7012) applies"):
+            assert scrub_pii(text) == (text, {}), text
+
+    def test_an_address_written_with_its_port_is_removed(self):
+        # The form tcpdump and netstat print.
+        scrubbed, counts = scrub_pii("src 10.0.4.93.51234 > 192.168.1.1.443")
+
+        assert "10.0.4.93" not in scrubbed and "192.168.1.1" not in scrubbed
+        assert counts == {"ip_address": 2}
+
+
+def test_a_long_chain_of_addresses_does_not_eat_memory():
+    """A repeat that could backtrack keeps state for every address in the chain."""
+    text = "a@example.co_" * 100_000
+    tracemalloc.start()
+    try:
+        scrubbed, counts = scrub_pii(text)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert counts["email"] == 1
+    assert "example" not in scrubbed
+    assert peak < 6 * len(text)

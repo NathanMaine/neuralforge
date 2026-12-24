@@ -55,6 +55,10 @@ class GraphStore:
 
         self.nodes_df = self._load_or_create(self._nodes_path, _NODE_COLUMNS)
         self.edges_df = self._load_or_create(self._edges_path, _EDGE_COLUMNS)
+        # Counts changes, so that an engine knows its graph is out of date.
+        self.revision = 0
+        # Set while a node exists only in memory; cleared by a successful save.
+        self.unsaved = False
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -147,6 +151,8 @@ class GraphStore:
         self.nodes_df = pd.concat(
             [self.nodes_df, pd.DataFrame([row])], ignore_index=True
         )
+        self.unsaved = True
+        self.revision += 1
         return Node(
             id=node_id,
             name=name,
@@ -164,9 +170,13 @@ class GraphStore:
             return None
         return self._row_to_node(matches.iloc[0])
 
-    def get_node_by_name(self, name: str) -> Optional[Node]:
-        """Get a node by its exact name. Returns existing node to prevent duplicates."""
+    def get_node_by_name(
+        self, name: str, node_type: Optional[NodeType] = None
+    ) -> Optional[Node]:
+        """Get a node by its exact name, optionally restricted to one type."""
         mask = self.nodes_df["name"] == name
+        if node_type is not None:
+            mask = mask & (self.nodes_df["node_type"] == node_type.value)
         matches = self.nodes_df[mask]
         if matches.empty:
             return None
@@ -241,6 +251,7 @@ class GraphStore:
         self.edges_df = pd.concat(
             [self.edges_df, pd.DataFrame([row])], ignore_index=True
         )
+        self.revision += 1
         return Edge(
             id=edge_id,
             source_id=source_id,
@@ -279,6 +290,7 @@ class GraphStore:
                 value = value.value
             self.edges_df.loc[mask, key] = value
 
+        self.revision += 1
         return self._row_to_edge(self.edges_df[mask].iloc[0])
 
     def expire_edge(self, edge_id: str, valid_to: Optional[str] = None) -> Optional[Edge]:
@@ -294,10 +306,21 @@ class GraphStore:
         valid_to = valid_to or datetime.now().isoformat()
         return self.update_edge(edge_id, valid_to=valid_to)
 
+    def current_edges(self) -> pd.DataFrame:
+        """Edges that hold now: already started and not yet expired."""
+        if self.edges_df.empty:
+            return self.edges_df
+        now = datetime.now().isoformat()
+        return self.edges_df[
+            (self.edges_df["valid_from"] <= now)
+            & (self.edges_df["valid_to"].isna() | (self.edges_df["valid_to"] >= now))
+        ]
+
     def delete_edge(self, edge_id: str) -> None:
         """Permanently remove an edge from the store."""
         mask = self.edges_df["id"] != edge_id
         self.edges_df = self.edges_df[mask].reset_index(drop=True)
+        self.revision += 1
 
     def get_edges_for_node(
         self,
@@ -340,9 +363,23 @@ class GraphStore:
     # ------------------------------------------------------------------
 
     def save(self) -> None:
-        """Write DataFrames to Parquet files."""
-        self.nodes_df.to_parquet(self._nodes_path, index=False)
-        self.edges_df.to_parquet(self._edges_path, index=False)
+        """Write DataFrames to Parquet files.
+
+        Each file is replaced whole, so an interrupted save leaves the previous
+        one readable.  The two are replaced one after the other.
+        """
+        self._replace_parquet(self.nodes_df, self._nodes_path)
+        self._replace_parquet(self.edges_df, self._edges_path)
+        self.unsaved = False
+
+    @staticmethod
+    def _replace_parquet(frame: pd.DataFrame, path: str) -> None:
+        temporary = f"{path}.tmp"
+        with open(temporary, "wb") as handle:
+            frame.to_parquet(handle, index=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
 
     # ------------------------------------------------------------------
     # Stats

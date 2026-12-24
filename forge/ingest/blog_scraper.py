@@ -4,26 +4,36 @@ Discovers articles via sitemap, RSS, and link-crawl strategies,
 extracts clean text with trafilatura, scrubs PII, and ingests
 via the batch upserter (Triton).
 """
+import asyncio
 import json
 import logging
 import os
 import re
-import time
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urljoin, urlparse
 
 import requests
 
-from forge.config import SCRAPE_REQUEST_DELAY, SCRAPE_REQUEST_TIMEOUT
+from forge.config import DATA_DIR, SCRAPE_REQUEST_DELAY, SCRAPE_REQUEST_TIMEOUT
 from forge.core.utils import content_hash, now_iso
 from forge.ingest.chunker import chunk_text
 from forge.ingest.pii_scrubber import scrub_pii
+from forge.ingest.url_guard import safe_get
 from forge.ingest.upserter import ingest_chunks
 
 logger = logging.getLogger(__name__)
 
-_SOURCES_PATH = Path(__file__).parent / "sources.json"
+_SOURCES_PATH = Path(DATA_DIR) / "sources.json"
+# Where sources were kept before; read until the first save under DATA_DIR.
+_OLD_SOURCES_PATH = Path(__file__).parent / "sources.json"
+
+# What one discovery reads, however many files a site names.
+_MAX_SITEMAPS = 500
+_MAX_URLS = 50_000  # kept by each strategy; the most one sitemap file may list
+_MAX_ADDRESS = 2048  # a sitemap address is shorter than this
+_MAX_ROBOTS_CHARS = 500 * 1024  # RFC 9309 asks crawlers to read at least this
 
 # ---- User-Agent for polite scraping ----
 _HEADERS = {
@@ -44,10 +54,11 @@ def load_sources() -> list[dict]:
     list[dict]
         Each dict has at least ``url``, ``name``, and ``creator`` keys.
     """
-    if not _SOURCES_PATH.exists():
+    path = _SOURCES_PATH if _SOURCES_PATH.exists() else _OLD_SOURCES_PATH
+    if not path.exists():
         return []
     try:
-        with open(_SOURCES_PATH, "r") as f:
+        with open(path, "r") as f:
             data = json.load(f)
         if not isinstance(data, list):
             logger.warning("sources.json is not a list, returning empty")
@@ -91,6 +102,7 @@ def add_source(
         "added_at": now_iso(),
     }
     sources.append(entry)
+    _SOURCES_PATH.parent.mkdir(parents=True, exist_ok=True)
     with open(_SOURCES_PATH, "w") as f:
         json.dump(sources, f, indent=2)
     logger.info("Added source: %s (%s)", name, url)
@@ -100,6 +112,31 @@ def add_source(
 # ---------------------------------------------------------------------------
 # Discovery strategies
 # ---------------------------------------------------------------------------
+
+
+def _listed(sitemap: str) -> list[str]:
+    """The addresses a sitemap lists, leaving out any too long to be real."""
+    found = (loc.strip() for loc in re.findall(r"<loc>([^<]*)</loc>", sitemap))
+    return [loc for loc in found if len(loc) < _MAX_ADDRESS]
+
+
+def _keep(found: dict[str, None], addresses: Iterable[str]) -> bool:
+    """Add *addresses* to *found*, each once, leaving out any too long to be real.
+
+    Returns False when *found* is full and an address had to be left out.
+    """
+    for address in addresses:
+        if len(address) >= _MAX_ADDRESS or address in found:
+            continue
+        if len(found) >= _MAX_URLS:
+            return False
+        found[address] = None
+    return True
+
+
+def _matches(pattern: str, text: str) -> Iterator[str]:
+    """The first group of each match, one at a time: a page can hold millions."""
+    return (match.group(1) for match in re.finditer(pattern, text))
 
 
 def _discover_sitemap(base_url: str) -> list[str]:
@@ -113,7 +150,7 @@ def _discover_sitemap(base_url: str) -> list[str]:
     list[str]
         Discovered article URLs.
     """
-    urls: list[str] = []
+    found: dict[str, None] = {}  # in the order first seen
     sitemap_candidates = [
         urljoin(base_url, "/sitemap.xml"),
         urljoin(base_url, "/sitemap_index.xml"),
@@ -121,13 +158,13 @@ def _discover_sitemap(base_url: str) -> list[str]:
 
     # Check robots.txt for sitemap references
     try:
-        resp = requests.get(
+        resp = safe_get(
             urljoin(base_url, "/robots.txt"),
             headers=_HEADERS,
             timeout=SCRAPE_REQUEST_TIMEOUT,
         )
         if resp.ok:
-            for line in resp.text.splitlines():
+            for line in resp.text[:_MAX_ROBOTS_CHARS].splitlines():
                 if line.lower().startswith("sitemap:"):
                     sitemap_url = line.split(":", 1)[1].strip()
                     if sitemap_url not in sitemap_candidates:
@@ -135,9 +172,18 @@ def _discover_sitemap(base_url: str) -> list[str]:
     except requests.RequestException:
         pass
 
+    asked: set[str] = set()
+    fetched, cut = 0, False
     for sitemap_url in sitemap_candidates:
+        if sitemap_url in asked:
+            continue
+        if fetched >= _MAX_SITEMAPS or len(found) >= _MAX_URLS:
+            cut = True
+            break
+        fetched += 1
+        asked.add(sitemap_url)
         try:
-            resp = requests.get(
+            resp = safe_get(
                 sitemap_url,
                 headers=_HEADERS,
                 timeout=SCRAPE_REQUEST_TIMEOUT,
@@ -145,29 +191,41 @@ def _discover_sitemap(base_url: str) -> list[str]:
             if not resp.ok:
                 continue
             # Extract <loc> entries
-            locs = re.findall(r"<loc>\s*(.*?)\s*</loc>", resp.text)
+            locs = _listed(resp.text)
             for loc in locs:
                 # Sub-sitemaps: recurse one level
                 if "sitemap" in loc.lower() and loc.endswith(".xml"):
+                    if loc in asked:
+                        continue
+                    if fetched >= _MAX_SITEMAPS or len(found) >= _MAX_URLS:
+                        cut = True
+                        continue
+                    fetched += 1
+                    asked.add(loc)
                     try:
-                        sub_resp = requests.get(
+                        sub_resp = safe_get(
                             loc,
                             headers=_HEADERS,
                             timeout=SCRAPE_REQUEST_TIMEOUT,
                         )
                         if sub_resp.ok:
-                            sub_locs = re.findall(
-                                r"<loc>\s*(.*?)\s*</loc>", sub_resp.text
-                            )
-                            urls.extend(sub_locs)
+                            sub_locs = _listed(sub_resp.text)
+                            cut |= not _keep(found, sub_locs)
+                            # An index is only expanded when read from the
+                            # top, so let robots.txt name it again.
+                            if any("sitemap" in s.lower() and s.endswith(".xml")
+                                   for s in sub_locs):
+                                asked.discard(loc)
                     except requests.RequestException:
                         pass
                 else:
-                    urls.append(loc)
+                    cut |= not _keep(found, [loc])
         except requests.RequestException:
             continue
 
-    return urls
+    if cut:
+        logger.warning("Stopped reading the sitemaps of %s at the limit", base_url)
+    return list(found)
 
 
 def _discover_rss(base_url: str) -> list[str]:
@@ -181,13 +239,17 @@ def _discover_rss(base_url: str) -> list[str]:
     list[str]
         Discovered article URLs.
     """
-    urls: list[str] = []
+    found: dict[str, None] = {}
+    cut = False
     feed_paths = ["/feed", "/rss", "/atom.xml", "/feed.xml", "/rss.xml", "/index.xml"]
 
     for path in feed_paths:
+        if len(found) >= _MAX_URLS:
+            cut = True
+            break
         feed_url = urljoin(base_url, path)
         try:
-            resp = requests.get(
+            resp = safe_get(
                 feed_url,
                 headers=_HEADERS,
                 timeout=SCRAPE_REQUEST_TIMEOUT,
@@ -195,15 +257,19 @@ def _discover_rss(base_url: str) -> list[str]:
             if not resp.ok:
                 continue
             # Extract <link> entries (RSS and Atom)
-            links = re.findall(r"<link>\s*(.*?)\s*</link>", resp.text)
-            urls.extend(links)
+            # Patterns over fetched pages stop at "<": running past it lets
+            # unclosed tags take quadratic time and stall the server.
+            links = (link.strip() for link in _matches(r"<link>([^<]*)</link>", resp.text))
+            cut |= not _keep(found, links)
             # Also try href attribute (Atom)
-            href_links = re.findall(r'<link[^>]+href=["\']([^"\']+)["\']', resp.text)
-            urls.extend(href_links)
+            href_links = _matches(r'<link[^<>]+href=["\']([^"\'<>]+)["\']', resp.text)
+            cut |= not _keep(found, href_links)
         except requests.RequestException:
             continue
 
-    return urls
+    if cut:
+        logger.warning("Stopped reading the feeds of %s at the limit", base_url)
+    return list(found)
 
 
 def _discover_crawl(base_url: str) -> list[str]:
@@ -218,17 +284,17 @@ def _discover_crawl(base_url: str) -> list[str]:
     list[str]
         Discovered article URLs.
     """
-    urls: list[str] = []
+    found: dict[str, None] = {}
     try:
-        resp = requests.get(
+        resp = safe_get(
             base_url,
             headers=_HEADERS,
             timeout=SCRAPE_REQUEST_TIMEOUT,
         )
         if not resp.ok:
-            return urls
+            return []
 
-        links = re.findall(r'href=["\']([^"\']+)["\']', resp.text)
+        links = _matches(r'href=["\']([^"\']+)["\']', resp.text)
         parsed_base = urlparse(base_url)
 
         article_patterns = re.compile(
@@ -239,21 +305,25 @@ def _discover_crawl(base_url: str) -> list[str]:
 
         for link in links:
             # Make absolute
-            absolute = urljoin(base_url, link)
-            parsed = urlparse(absolute)
+            try:
+                absolute = urljoin(base_url, link)
+                parsed = urlparse(absolute)
+            except ValueError:
+                continue  # one unparsable link must not end discovery
 
             # Same domain only
             if parsed.netloc != parsed_base.netloc:
                 continue
 
             # Filter for article-like paths
-            if article_patterns.search(parsed.path):
-                urls.append(absolute)
+            if article_patterns.search(parsed.path) and not _keep(found, [absolute]):
+                logger.warning("Stopped reading the links of %s at the limit", base_url)
+                break
 
     except requests.RequestException:
         pass
 
-    return urls
+    return list(found)
 
 
 def discover_articles(
@@ -331,7 +401,7 @@ def extract_article(url: str) -> Optional[dict]:
     try:
         import trafilatura
 
-        resp = requests.get(
+        resp = safe_get(
             url,
             headers=_HEADERS,
             timeout=SCRAPE_REQUEST_TIMEOUT,
@@ -357,7 +427,7 @@ def extract_article(url: str) -> Optional[dict]:
             title = metadata.title
         if not title:
             # Fallback: extract from <title> tag
-            title_match = re.search(r"<title>(.*?)</title>", resp.text, re.IGNORECASE)
+            title_match = re.search(r"<title>([^<]*)</title>", resp.text, re.IGNORECASE)
             if title_match:
                 title = title_match.group(1).strip()
 
@@ -383,7 +453,7 @@ def extract_article(url: str) -> Optional[dict]:
 # Full pipeline
 # ---------------------------------------------------------------------------
 
-# Track hashes of already-ingested articles to skip duplicates
+# Track hashes of fully stored articles to skip duplicates
 _seen_hashes: set[str] = set()
 
 
@@ -405,29 +475,34 @@ async def scrape_blog(
     -------
     dict
         Summary with ``source``, ``discovered``, ``extracted``,
-        ``ingested``, and ``skipped`` counts.
+        ``ingested``, ``skipped``, ``unfetched`` (the part of ``skipped``
+        that could not be fetched or extracted), and ``failed`` (articles
+        not fully stored; they are retried on the next run) counts.
     """
     base_url = source["url"]
     creator = source["creator"]
     strategy = source.get("strategy", "auto")
     name = source.get("name", base_url)
 
-    # Discover
-    article_urls = discover_articles(base_url, strategy=strategy)
+    # Discover (blocking HTTP, so off the event loop)
+    article_urls = await asyncio.to_thread(discover_articles, base_url, strategy=strategy)
 
     discovered = len(article_urls)
     extracted = 0
     ingested = 0
     skipped = 0
+    failed = 0
+    unfetched = 0
 
     for url in article_urls[:max_articles]:
         # Polite delay
-        time.sleep(SCRAPE_REQUEST_DELAY)
+        await asyncio.sleep(SCRAPE_REQUEST_DELAY)
 
         # Extract
-        article = extract_article(url)
+        article = await asyncio.to_thread(extract_article, url)
         if article is None:
             skipped += 1
+            unfetched += 1
             continue
 
         # Dedup by content hash
@@ -436,7 +511,6 @@ async def scrape_blog(
             skipped += 1
             logger.debug("Skipping duplicate article: %s", url)
             continue
-        _seen_hashes.add(h)
 
         extracted += 1
 
@@ -454,11 +528,17 @@ async def scrape_blog(
         count = await ingest_chunks(
             chunks=chunks,
             creator=creator,
-            title=article.get("title", ""),
+            title=scrub_pii(article.get("title") or "")[0],
             source=url,
             source_type="blog",
         )
         ingested += count
+        # Only a fully stored article counts as seen, so failures are retried.
+        if count >= len(chunks):
+            _seen_hashes.add(h)
+        else:
+            failed += 1
+            logger.warning("Stored %d/%d chunks of %s", count, len(chunks), url)
 
     summary = {
         "source": name,
@@ -466,6 +546,8 @@ async def scrape_blog(
         "extracted": extracted,
         "ingested": ingested,
         "skipped": skipped,
+        "failed": failed,
+        "unfetched": unfetched,
     }
     logger.info("Scrape complete for %s: %s", name, summary)
     return summary

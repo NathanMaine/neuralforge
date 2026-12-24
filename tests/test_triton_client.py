@@ -4,6 +4,7 @@ import json
 import httpx
 import pytest
 import pytest_asyncio
+from tokenizers import Tokenizer, models, pre_tokenizers
 
 from forge.core import triton_client
 
@@ -81,6 +82,17 @@ class FakeAsyncClient:
 
     async def aclose(self):
         self.is_closed = True
+
+
+@pytest.fixture(autouse=True)
+def _tokenizer_file(tmp_path, monkeypatch):
+    """Give the client a small real tokenizer in place of the downloaded one."""
+    tokenizer = Tokenizer(models.WordLevel({"[PAD]": 0, "[UNK]": 1}, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    path = tmp_path / "tokenizer.json"
+    tokenizer.save(str(path))
+    monkeypatch.setattr(triton_client, "TOKENIZER_PATH", str(path))
+    monkeypatch.setattr(triton_client, "_tokenizer", None)
 
 
 @pytest.fixture(autouse=True)

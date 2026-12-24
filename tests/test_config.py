@@ -1,6 +1,8 @@
 """Comprehensive tests for forge.config — 40+ tests covering all config values."""
+import asyncio
 import importlib
 import os
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -33,6 +35,63 @@ class TestNIMDefaults:
     def test_nim_model_env_override(self, monkeypatch):
         cfg = _reload_config(monkeypatch, {"NIM_MODEL": "nvidia/nemotron-70b"})
         assert cfg.NIM_MODEL == "nvidia/nemotron-70b"
+
+
+class TestChatTemplateSettings:
+    def test_empty_by_default(self, monkeypatch):
+        monkeypatch.delenv("NIM_CHAT_TEMPLATE_KWARGS", raising=False)
+        assert _reload_config().NIM_CHAT_TEMPLATE_KWARGS == {}
+
+    def test_a_json_object_is_read(self, monkeypatch):
+        cfg = _reload_config(
+            monkeypatch, {"NIM_CHAT_TEMPLATE_KWARGS": '{"enable_thinking": false}'})
+        assert cfg.NIM_CHAT_TEMPLATE_KWARGS == {"enable_thinking": False}
+        monkeypatch.delenv("NIM_CHAT_TEMPLATE_KWARGS")
+        _reload_config()
+
+    @pytest.mark.parametrize("value", ["enable_thinking=false", "[1]", "{'a': 1}"])
+    def test_anything_else_stops_startup(self, monkeypatch, value):
+        monkeypatch.setenv("NIM_CHAT_TEMPLATE_KWARGS", value)
+        with pytest.raises(RuntimeError, match="NIM_CHAT_TEMPLATE_KWARGS"):
+            _reload_config()
+        monkeypatch.delenv("NIM_CHAT_TEMPLATE_KWARGS")
+        _reload_config()
+
+
+def _start_with_model(monkeypatch, name):
+    """Run startup with this NIM_MODEL, stopping it before it touches anything."""
+    from forge.api import main
+
+    monkeypatch.setattr(main.config, "NIM_MODEL", name)
+    monkeypatch.setattr(main.config, "BIND", "127.0.0.1")
+    monkeypatch.setattr(main, "GraphStore",
+                        MagicMock(side_effect=AssertionError("startup went ahead")))
+
+    async def start():
+        async with main.lifespan(main.app):
+            pass
+
+    asyncio.run(start())
+
+
+@pytest.mark.parametrize("image", [
+    "nvcr.io/nim/meta/llama-3.1-8b-instruct:latest",
+    "registry.corp.example:5000/nim/meta/llama-3.1-8b-instruct:latest",
+])
+def test_startup_refuses_a_container_image_as_the_model_name(monkeypatch, image):
+    # NIM_MODEL used to hold the image, so an older .env still has one there.
+    with pytest.raises(RuntimeError, match="NIM_IMAGE"):
+        _start_with_model(monkeypatch, image)
+
+
+@pytest.mark.parametrize("name", [
+    "meta/llama-3.1-8b-instruct",
+    "llama3.1:8b-instruct-q4_K_M",
+    "hf.co/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF:Q4_K_M",
+])
+def test_startup_accepts_model_names(monkeypatch, name):
+    with pytest.raises(AssertionError, match="startup went ahead"):
+        _start_with_model(monkeypatch, name)
 
 
 class TestTritonDefaults:
@@ -192,11 +251,11 @@ class TestSearchConstants:
 
     def test_bm25_max_keywords(self):
         cfg = _reload_config()
-        assert cfg.BM25_MAX_KEYWORDS == 5
+        assert cfg.BM25_MAX_KEYWORDS == 256
 
     def test_bm25_min_keyword_len(self):
         cfg = _reload_config()
-        assert cfg.BM25_MIN_KEYWORD_LEN == 4
+        assert cfg.BM25_MIN_KEYWORD_LEN == 3
 
 
 class TestIngestionAndDiscovery:

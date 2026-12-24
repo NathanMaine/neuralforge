@@ -5,17 +5,63 @@ The top-level :func:`load_document` dispatches to the correct loader
 based on file extension.
 """
 import csv
+import html
+import importlib.util
 import io
+import json
 import logging
 import os
+import subprocess
+import sys
+import threading
+import zipfile
 from pathlib import Path
 from typing import Optional
 
+from forge import config
+
 logger = logging.getLogger(__name__)
+
+# Parsing a PDF can take hundreds of megabytes, so uploads take turns.
+_PDF_LOCK = threading.Lock()
+
+
+class DocumentTooLarge(ValueError):
+    """The file, or what it unpacks to, is over ``MAX_UPLOAD_MB``."""
+
+
+class UnsupportedDocument(ValueError):
+    """The file is packed in a way that cannot be unpacked safely."""
+
+
+class ReaderUnavailable(RuntimeError):
+    """The PDF reader process never got as far as the file."""
+
+
+def too_large() -> DocumentTooLarge:
+    return DocumentTooLarge(
+        f"File is larger than {config.MAX_UPLOAD_MB} MB. Set MAX_UPLOAD_MB to allow it."
+    )
+
+
+def _read_part(archive, name: str) -> str:
+    # A small zip can expand to gigabytes and can lie about its size, so read
+    # no further than the limit. zipfile can only bound deflate while unpacking.
+    part = archive.getinfo(name)
+    if part.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise UnsupportedDocument(
+            "DOCX uses a compression method that Word does not; save it again and re-upload."
+        )
+    limit = config.MAX_UPLOAD_MB * 1024 * 1024
+    with archive.open(part) as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise too_large()
+    return data.decode("utf-8")
 
 
 def load_pdf(filepath: str) -> dict:
-    """Extract text from a PDF using PyMuPDF (fitz).
+    """Extract text from a PDF using pypdf, in a separate process.
 
     Parameters
     ----------
@@ -32,39 +78,58 @@ def load_pdf(filepath: str) -> dict:
     FileNotFoundError
         If the file does not exist.
     ImportError
-        If PyMuPDF is not installed.
+        If pypdf is not installed.
+    DocumentTooLarge
+        If the extracted text is over ``MAX_UPLOAD_MB``.
+    UnsupportedDocument
+        If the file is damaged, needs a password, or takes more than
+        ``PDF_TIMEOUT_SECONDS`` or ``PDF_MAX_MEMORY_MB`` to read.
+    ReaderUnavailable
+        If the reader process fails before it reaches the file.
     """
     _check_exists(filepath)
+    if importlib.util.find_spec("pypdf") is None:
+        raise ImportError("pypdf is required to load PDFs: pip install 'pypdf[crypto]'")
+
+    # The child must find this package whatever folder the app was started in.
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, [str(Path(__file__).resolve().parents[2]), env.get("PYTHONPATH")]))
+    command = [
+        sys.executable, "-m", "forge.ingest.pdf_worker", filepath,
+        str(config.MAX_UPLOAD_MB), str(config.PDF_MAX_MEMORY_MB),
+        str(config.PDF_TIMEOUT_SECONDS),
+    ]
+    with _PDF_LOCK:
+        try:
+            # Its stderr is dropped: a parser's messages can quote the file.
+            done = subprocess.run(
+                command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                env=env, timeout=config.PDF_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired as exc:
+            logger.warning("Stopped reading a PDF after %s s", config.PDF_TIMEOUT_SECONDS)
+            raise UnsupportedDocument(
+                "This PDF took too long to read. Split it, or raise PDF_TIMEOUT_SECONDS."
+            ) from exc
+
+    # The reader writes a blank line once it is ready for the file.
+    if not done.stdout.startswith(b"\n"):
+        logger.error(
+            "The PDF reader could not start (exit code %s). To see why, run: "
+            "python -m forge.ingest.pdf_worker FILE.pdf 100 4096 120", done.returncode)
+        raise ReaderUnavailable("The PDF reader could not start. See the server log.")
     try:
-        import fitz  # PyMuPDF
-    except ImportError:
-        raise ImportError("PyMuPDF (fitz) is required to load PDFs: pip install pymupdf")
-
-    doc = fitz.open(filepath)
-    pages: list[str] = []
-    for page in doc:
-        text = page.get_text()
-        if text and text.strip():
-            pages.append(text.strip())
-
-    full_text = "\n\n".join(pages)
-
-    # Try to get title from metadata
-    meta = doc.metadata or {}
-    title = meta.get("title", "") or Path(filepath).stem
-
-    doc.close()
-
-    return {
-        "text": full_text,
-        "title": title,
-        "metadata": {
-            "format": "pdf",
-            "pages": len(pages),
-            "filepath": filepath,
-            **{k: v for k, v in meta.items() if v},
-        },
-    }
+        result = json.loads(done.stdout)
+    except ValueError as exc:  # killed, or out of memory before it could answer
+        logger.warning("The PDF reader stopped with exit code %s", done.returncode)
+        raise UnsupportedDocument("This PDF is too complex to read safely.") from exc
+    if result.get("error") == "too_large":
+        raise too_large()
+    if result.get("error"):
+        logger.warning("Could not read a PDF: %s", result.get("cause") or result["detail"])
+        raise UnsupportedDocument(result["detail"])
+    return result
 
 
 def load_docx(filepath: str) -> dict:
@@ -89,7 +154,6 @@ def load_docx(filepath: str) -> dict:
         If the file does not exist.
     """
     import re
-    import zipfile
 
     _check_exists(filepath)
 
@@ -99,22 +163,24 @@ def load_docx(filepath: str) -> dict:
     with zipfile.ZipFile(filepath, "r") as zf:
         # Extract document.xml for body text
         if "word/document.xml" in zf.namelist():
-            xml = zf.read("word/document.xml").decode("utf-8")
-            # Extract text from <w:t> elements
-            texts = re.findall(r"<w:t[^>]*>(.*?)</w:t>", xml, re.DOTALL)
-            # Group by paragraphs (rough: split on </w:p>)
-            raw = " ".join(texts)
-            if raw.strip():
-                paragraphs.append(raw.strip())
+            xml = _read_part(zf, "word/document.xml")
+            for block in xml.split("</w:p>"):
+                # No pattern here may run past a "<": unclosed tags would
+                # otherwise take quadratic time and stall the server.
+                block = re.sub(r"<w:(?:tab|br|cr)\b[^<>]*/>", "<w:t> </w:t>", block)
+                # Only <w:t> itself: <w:tbl> and <w:tab/> also start with "<w:t".
+                # Runs join with nothing between them, as Word splits words.
+                text = "".join(re.findall(
+                    r"<w:t(?:\s[^<>]*)?(?<!/)>([^<]*)</w:t>", block))
+                if text.strip():
+                    paragraphs.append(html.unescape(text).strip())
 
         # Try to get title from core.xml
         if "docProps/core.xml" in zf.namelist():
-            core_xml = zf.read("docProps/core.xml").decode("utf-8")
-            title_match = re.search(
-                r"<dc:title>(.*?)</dc:title>", core_xml, re.DOTALL
-            )
+            core_xml = _read_part(zf, "docProps/core.xml")
+            title_match = re.search(r"<dc:title>([^<]*)</dc:title>", core_xml)
             if title_match and title_match.group(1).strip():
-                title = title_match.group(1).strip()
+                title = html.unescape(title_match.group(1)).strip()
 
     full_text = "\n\n".join(paragraphs)
 
@@ -215,7 +281,7 @@ def load_html(filepath: str) -> dict:
 
     # Try to extract title
     title = Path(filepath).stem
-    title_match = re.search(r"<title>(.*?)</title>", html_content, re.IGNORECASE)
+    title_match = re.search(r"<title>([^<]*)</title>", html_content, re.IGNORECASE)
     if title_match and title_match.group(1).strip():
         title = title_match.group(1).strip()
 
@@ -254,25 +320,26 @@ def load_csv(filepath: str) -> dict:
 
     with open(filepath, "r", encoding="utf-8", errors="replace", newline="") as f:
         reader = csv.reader(f)
-        rows = list(reader)
+        headers = next(reader, None)
+        if headers is None:
+            return {
+                "text": "",
+                "title": Path(filepath).stem,
+                "metadata": {"format": "csv", "filepath": filepath, "rows": 0, "columns": 0},
+            }
 
-    if not rows:
-        return {
-            "text": "",
-            "title": Path(filepath).stem,
-            "metadata": {"format": "csv", "filepath": filepath, "rows": 0, "columns": 0},
-        }
-
-    headers = rows[0]
-    lines: list[str] = []
-    lines.append("Columns: " + ", ".join(headers))
-    lines.append("")
-
-    for i, row in enumerate(rows[1:], start=1):
-        parts = []
-        for header, value in zip(headers, row):
-            parts.append(f"{header}: {value}")
-        lines.append(f"Row {i}: " + " | ".join(parts))
+        lines: list[str] = ["Columns: " + ", ".join(headers), ""]
+        # The headers repeat on every row, so a small file can expand enormously.
+        # Rows are read one at a time: a list of them can dwarf the file.
+        limit, size, count = config.MAX_UPLOAD_MB * 1024 * 1024, 0, 0
+        for count, row in enumerate(reader, start=1):
+            parts = []
+            for header, value in zip(headers, row):
+                parts.append(f"{header}: {value}")
+            lines.append(f"Row {count}: " + " | ".join(parts))
+            size += len(lines[-1])
+            if size > limit:
+                raise too_large()
 
     full_text = "\n".join(lines)
 
@@ -282,7 +349,7 @@ def load_csv(filepath: str) -> dict:
         "metadata": {
             "format": "csv",
             "filepath": filepath,
-            "rows": len(rows) - 1,
+            "rows": count,
             "columns": len(headers),
         },
     }
@@ -332,7 +399,10 @@ def load_document(filepath: str) -> dict:
         raise ValueError(
             f"Unsupported file type '{ext}'. Supported: {supported}"
         )
-    return loader(filepath)
+    document = loader(filepath)
+    if len(document.get("text", "")) > config.MAX_UPLOAD_MB * 1024 * 1024:
+        raise too_large()
+    return document
 
 
 # ---------------------------------------------------------------------------

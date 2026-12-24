@@ -12,6 +12,7 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 from forge.layers.compressor import compress
+from forge.core.errors import BackendUnavailable
 from forge.layers.ranker import allocate_budget, estimate_tokens, truncate_to_budget
 
 logger = logging.getLogger(__name__)
@@ -159,6 +160,8 @@ async def get_context(
 
                     ctx.layer_2 = truncate_to_budget(combined, layer2_budget)
                     layers_used.append(2)
+            except BackendUnavailable:
+                raise
             except Exception as exc:
                 logger.error("Layer 2 search failed: %s", exc)
 
@@ -180,6 +183,8 @@ async def get_context(
                     combined = "\n\n".join(chunk_texts)
                     ctx.layer_3 = truncate_to_budget(combined, layer3_budget)
                     layers_used.append(3)
+            except BackendUnavailable:
+                raise
             except Exception as exc:
                 logger.error("Layer 3 deep search failed: %s", exc)
 

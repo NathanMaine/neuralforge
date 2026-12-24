@@ -3,14 +3,18 @@
 Initializes graph store, graph engine, bootstraps knowledge, and starts
 the background scheduler on startup.  Cleans up on shutdown.
 """
+import asyncio
 import logging
 import os
+import re
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from forge import config
+from forge.api.middleware.access import AccessMiddleware
 from forge.api.middleware.audit import AuditMiddleware
 from forge.api.routes import dashboard, events, graph, ingest, proxy, search
 from forge.graph.store import GraphStore
@@ -43,12 +47,96 @@ def get_guardrails_engine() -> GuardrailsEngine | None:
     return guardrails_engine
 
 
+# A URL's password and any query string, where a private feed carries its token.
+# Neither pattern may look for "http://" first: that takes quadratic time on a
+# long value, which anyone who names a source or serves a sitemap controls.
+_URL_USERINFO = re.compile(r"(?<=://)[^/\s?#]*@")
+_QUERY = re.compile(r"\?[^\s#]+")
+_URL_START = re.compile(r"\s*https?://", re.IGNORECASE)
+_QUERY_TO_END = re.compile(r"\?[^#]+")
+# Everything that can end or erase a line, except the newline and the tab.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def _escape(match: re.Match) -> str:
+    return match.group().encode("unicode_escape").decode()
+
+
+def _without_query(value):
+    """Redact a URL logged on its own, where spaces do not mark its end."""
+    if isinstance(value, str) and _URL_START.match(value):
+        return _QUERY_TO_END.sub("?<redacted>", value)
+    return value
+
+
+class _SafeFormatter(logging.Formatter):
+    """Keeps secrets out of the log and stops outside text forging lines.
+
+    Names, titles, URLs and error messages can all come from outside. A message
+    stays on one line, and traceback lines are indented so none can pass for a
+    log entry.
+    """
+
+    def formatMessage(self, record: logging.LogRecord) -> str:
+        record.message = _CONTROL.sub(_escape, record.message.replace("\n", "\\n"))
+        return super().formatMessage(record)
+
+    def formatException(self, exc_info) -> str:
+        text = _CONTROL.sub(_escape, super().formatException(exc_info))
+        return "    " + text.replace("\n", "\n    ")
+
+    def format(self, record: logging.LogRecord) -> str:
+        args = record.args
+        if isinstance(args, tuple):
+            record = logging.makeLogRecord(record.__dict__)
+            record.args = tuple(_without_query(value) for value in args)
+        text = _URL_USERINFO.sub("<redacted>@", super().format(record))
+        return _QUERY.sub("?<redacted>", text)
+
+
+def _show_own_log_messages() -> None:
+    """Print this package's progress messages.
+
+    uvicorn sets up only its own loggers, so without this every INFO line here
+    is dropped. A host that set up logging itself is left alone.
+    """
+    package = logging.getLogger("forge")
+    if package.handlers or logging.getLogger().handlers:
+        return
+    handler = logging.StreamHandler()
+    handler.setFormatter(_SafeFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    package.addHandler(handler)
+    package.setLevel(logging.INFO)
+    # A handler added to the root later would print every record uncleaned.
+    package.propagate = False
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup / shutdown lifecycle for the NeuralForge application."""
     global graph_store, graph_engine, guardrails_engine
 
     # --- Startup ---
+    _show_own_log_messages()
+    if config.BIND not in ("127.0.0.1", "::1", "localhost") and not config.API_KEY:
+        raise RuntimeError(
+            f"NEURALFORGE_BIND={config.BIND} opens the API to the network. "
+            "Set NEURALFORGE_API_KEY, or leave NEURALFORGE_BIND unset."
+        )
+    # "/nim/" also catches a copy of the image in a private registry.
+    if config.NIM_MODEL.startswith("nvcr.io/") or "/nim/" in config.NIM_MODEL:
+        raise RuntimeError(
+            f"NIM_MODEL={config.NIM_MODEL} is a container image, not a model name. "
+            "Move it to NIM_IMAGE and set NIM_MODEL to the model that image serves, "
+            "for example meta/llama-3.1-8b-instruct."
+        )
+    if config.MAX_FETCH_MB < 1:
+        raise RuntimeError("MAX_FETCH_MB must be at least 1.")
+    if config.PDF_TIMEOUT_SECONDS < 1:
+        raise RuntimeError("PDF_TIMEOUT_SECONDS must be at least 1.")
+    if config.PDF_MAX_MEMORY_MB < 512:
+        raise RuntimeError(
+            "PDF_MAX_MEMORY_MB must be at least 512: below that no PDF can be read.")
     logger.info("NeuralForge starting up...")
 
     # 1. Init graph store + engine
@@ -95,6 +183,8 @@ app = FastAPI(
 )
 
 # --- Middleware ---
+# The last one added runs first, so refused requests are still audited.
+app.add_middleware(AccessMiddleware)
 app.add_middleware(AuditMiddleware)
 
 # --- Static files ---
@@ -131,7 +221,7 @@ async def health_check():
 
     qdrant_status = "unknown"
     try:
-        qdrant_status = qdrant_client.get_status()
+        qdrant_status = await asyncio.to_thread(qdrant_client.get_status)
     except Exception:
         qdrant_status = "red"
 
@@ -140,7 +230,7 @@ async def health_check():
     graph_edges = engine.edge_count() if engine else 0
 
     return {
-        "status": "healthy",
+        "status": "degraded" if qdrant_status == "red" else "healthy",
         "version": "1.0.0",
         "services": {
             "qdrant": qdrant_status,

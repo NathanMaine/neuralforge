@@ -17,7 +17,8 @@ async def run_scrape() -> dict:
     -------
     dict
         Summary with ``sources_processed``, ``total_discovered``,
-        ``total_ingested``, and ``errors`` counts.
+        ``total_ingested``, ``total_failed`` (articles not stored), and
+        ``errors`` counts.
     """
     sources = load_sources()
     if not sources:
@@ -26,12 +27,14 @@ async def run_scrape() -> dict:
             "sources_processed": 0,
             "total_discovered": 0,
             "total_ingested": 0,
+            "total_failed": 0,
             "errors": 0,
         }
 
     sources_processed = 0
     total_discovered = 0
     total_ingested = 0
+    total_failed = 0
     errors = 0
 
     for source in sources:
@@ -40,6 +43,7 @@ async def run_scrape() -> dict:
             sources_processed += 1
             total_discovered += result.get("discovered", 0)
             total_ingested += result.get("ingested", 0)
+            total_failed += result.get("failed", 0)
             logger.info(
                 "Scraped %s: discovered=%d, ingested=%d",
                 source.get("name", source["url"]),
@@ -58,6 +62,7 @@ async def run_scrape() -> dict:
         "sources_processed": sources_processed,
         "total_discovered": total_discovered,
         "total_ingested": total_ingested,
+        "total_failed": total_failed,
         "errors": errors,
     }
     logger.info("Scrape pass complete: %s", summary)

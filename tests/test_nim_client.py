@@ -413,42 +413,38 @@ class TestStreamCompletion:
         assert len(results) == 1
 
     @pytest.mark.asyncio
-    async def test_stream_timeout_yields_nothing(self):
-        """Timeout during streaming yields nothing (no exception raised)."""
+    async def test_stream_timeout_raises(self):
+        """Timeout during streaming is reported to the caller."""
         mock_client = AsyncMock()
         mock_client.stream = MagicMock(side_effect=httpx.TimeoutException("timed out"))
         mock_client.__aenter__ = AsyncMock(return_value=mock_client)
         mock_client.__aexit__ = AsyncMock(return_value=False)
 
         with patch("httpx.AsyncClient", return_value=mock_client):
-            results = []
-            async for chunk in nim_client.stream_completion(
-                [{"role": "user", "content": "Hi"}]
-            ):
-                results.append(chunk)
-
-        assert results == []
+            with pytest.raises(nim_client.NIMStreamError):
+                async for _ in nim_client.stream_completion(
+                    [{"role": "user", "content": "Hi"}]
+                ):
+                    pass
 
     @pytest.mark.asyncio
     async def test_stream_connection_error(self):
-        """Connection error during streaming yields nothing."""
+        """Connection error during streaming is reported to the caller."""
         mock_client = AsyncMock()
         mock_client.stream = MagicMock(side_effect=httpx.ConnectError("refused"))
         mock_client.__aenter__ = AsyncMock(return_value=mock_client)
         mock_client.__aexit__ = AsyncMock(return_value=False)
 
         with patch("httpx.AsyncClient", return_value=mock_client):
-            results = []
-            async for chunk in nim_client.stream_completion(
-                [{"role": "user", "content": "Hi"}]
-            ):
-                results.append(chunk)
-
-        assert results == []
+            with pytest.raises(nim_client.NIMStreamError):
+                async for _ in nim_client.stream_completion(
+                    [{"role": "user", "content": "Hi"}]
+                ):
+                    pass
 
     @pytest.mark.asyncio
     async def test_stream_http_500(self):
-        """HTTP 500 during streaming yields nothing."""
+        """HTTP 500 during streaming is reported to the caller."""
         mock_resp = MagicMock()
         err_resp = MagicMock(spec=httpx.Response)
         err_resp.status_code = 500
@@ -465,13 +461,11 @@ class TestStreamCompletion:
         mock_client.__aexit__ = AsyncMock(return_value=False)
 
         with patch("httpx.AsyncClient", return_value=mock_client):
-            results = []
-            async for chunk in nim_client.stream_completion(
-                [{"role": "user", "content": "Hi"}]
-            ):
-                results.append(chunk)
-
-        assert results == []
+            with pytest.raises(nim_client.NIMStreamError):
+                async for _ in nim_client.stream_completion(
+                    [{"role": "user", "content": "Hi"}]
+                ):
+                    pass
 
     @pytest.mark.asyncio
     async def test_stream_malformed_sse_chunk_skipped(self):
@@ -494,3 +488,57 @@ class TestStreamCompletion:
         assert len(results) == 2
         assert results[0]["choices"][0]["delta"]["content"] == "a"
         assert results[1]["choices"][0]["delta"]["content"] == "b"
+
+
+@pytest.mark.asyncio
+async def test_generation_waits_as_long_as_configured(monkeypatch):
+    # Guarded streams are generated in one call, so a short read timeout would
+    # turn every long answer into an error.
+    seen = []
+
+    class _Client(httpx.AsyncClient):
+        def __init__(self, **kwargs):
+            seen.append(kwargs["timeout"])
+            super().__init__(transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, json={"choices": []})
+            ))
+
+    monkeypatch.setattr(nim_client.config, "NIM_TIMEOUT", 240.0)
+    monkeypatch.setattr(nim_client.httpx, "AsyncClient", _Client)
+    await nim_client.chat_completion([{"role": "user", "content": "hi"}])
+
+    assert seen[0].read == 240.0 and seen[0].connect == 10.0
+
+
+# =========================================================================
+# Chat template settings
+# =========================================================================
+
+@pytest.mark.parametrize("settings", [{}, {"enable_thinking": False}])
+@pytest.mark.asyncio
+async def test_chat_template_settings_are_sent(monkeypatch, settings):
+    monkeypatch.setattr("forge.config.NIM_CHAT_TEMPLATE_KWARGS", settings, raising=False)
+    mock_client = AsyncMock()
+    mock_client.post.return_value = _mock_httpx_response(200, _nim_response("ok"))
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+
+    with patch("httpx.AsyncClient", return_value=mock_client):
+        await nim_client.chat_completion([{"role": "user", "content": "Hi"}])
+
+    payload = mock_client.post.call_args.kwargs["json"]
+    assert payload.get("chat_template_kwargs") == (settings or None)
+
+
+@pytest.mark.asyncio
+async def test_chat_template_settings_are_sent_when_streaming(monkeypatch):
+    monkeypatch.setattr("forge.config.NIM_CHAT_TEMPLATE_KWARGS",
+                        {"enable_thinking": False}, raising=False)
+    mock_client = TestStreamCompletion._make_stream_mocks(["data: [DONE]"])
+
+    with patch("httpx.AsyncClient", return_value=mock_client):
+        async for _ in nim_client.stream_completion([{"role": "user", "content": "Hi"}]):
+            pass
+
+    payload = mock_client.stream.call_args.kwargs["json"]
+    assert payload["chat_template_kwargs"] == {"enable_thinking": False}
