@@ -27,54 +27,103 @@
 
 ---
 
+<p align="center">
+  <a href="docs/demo/videos/neuralforge-walkthrough.mp4"><img src="docs/demo/gifs/01-hero-walkthrough.gif" alt="NeuralForge end-to-end demo: upload, search, ask, refusals and graph" width="100%"></a>
+</p>
+
+<p align="center"><em>Upload documents, search them, ask a local model, and see what gets refused. Recorded against a throwaway local stack with fictional data.
+<a href="docs/demo/videos/neuralforge-walkthrough.mp4">Watch the video (MP4)</a>.</em></p>
+
 > **Status: active development / reference architecture.** Ingestion, retrieval, chat, guardrails and expert discovery have been run end to end on a laptop with a CPU-only Triton and Ollama standing in for NIM ([setup](docs/SETUP_WITHOUT_GPU.md)). Ingestion, retrieval, chat and guardrails have also been run on an NVIDIA DGX Spark, with Triton on the GPU, cuGraph installed, and a model server already on that machine standing in for NIM. The NIM container has **not** been run yet. See [Status and Known Limitations](#status-and-known-limitations).
 
-## What Makes This Different
+## What It Does
 
-Most knowledge platforms choose between cloud convenience and data control. NeuralForge refuses that trade-off.
+NeuralForge stores your documents and blogs as passages attributed to the creator you name, finds the right ones for a question, and has a model on your own hardware answer from them.
 
-| Capability | LangChain + OpenAI | Cloud RAG (Pinecone) | **NeuralForge** |
-|:---|:---:|:---:|:---:|
-| Data stays on your hardware | | | **Yes** |
-| GPU-accelerated graph algorithms | | | **cuGraph (Louvain, PageRank)** |
-| Expert contradiction detection | | | **Automatic** |
-| Guardrails on the chat endpoint | Partial | | **NeMo Guardrails** |
-| Temporal knowledge tracking | | | **Valid-from/to on every edge** |
-| Ingestion of blogs, documents and chat exports | Plugin | Plugin | **Built-in** |
-| Deployment | | | **`docker compose up`** (after a one-time model download) |
-| PII scrubbing before storage | | | **Built-in** |
+| Capability | How it works |
+|:---|:---|
+| Your data stays on your hardware | With `NIM_URL` pointing at your own server, embeddings, search, the graph and the model run on your machines. Usage reporting by NeMo Guardrails and Qdrant is turned off. The app fetches web pages only when it scrapes your blogs, including pages their sitemaps and feeds link to on other hosts. |
+| Attribution | Every passage carries its creator, and chat responses list the creators of the passages retrieved for the question. |
+| Personal data masked before storage | Email, US phone, dashed SSN, 16-digit card and IPv4 patterns in ingested text are replaced with `[REDACTED]`. |
+| Guardrails on the chat endpoint | NeMo Guardrails judges the latest user message, and adds a caution when it spots an unknown person credited in forms such as "According to X" or "X Y argues". |
+| Disagreements between experts | A scheduled job samples expert pairs, compares their closest sampled passages and has the model label them. |
+| Knowledge that changes over time | Every relationship has `valid_from` and `valid_to`. |
+
+---
+
+## What's New
+
+| Area | Change |
+|:---|:---|
+| Access | The API listens on `127.0.0.1`. Serving other machines needs an API key. Cross-origin writes and blog URLs that resolve to non-public addresses are refused (DNS rebinding is not covered). Fetched pages are capped at `MAX_FETCH_MB`. |
+| Ingestion | PDFs are read in a separate process with a time limit and, on Linux, a memory limit; uploads are size-limited, and failed storage is reported so a retry is safe. |
+| Control catalogs | In uploaded catalogs each control such as `AC-11 DEVICE LOCK` starts a new passage (very short ones stay with a neighbour, long ones span several), and the document's name is embedded with each passage to help questions that name it. |
+| Retrieval | In chat, weak matches are left out. Among the nearest passages, similarity and keyword ranking take turns, so an exact term can lift a passage that similarity ranked low. |
+| Guardrails | With guardrails on, a rail that cannot run fails the request. Only the latest user message is judged, and the `X-NeuralForge-Bypass` header skips the rails. |
+| Privacy | Details joined to a file name by underscores are masked too, and Qdrant no longer reports usage statistics. |
+| GPU | On the GPU, Triton releases the extra memory its arena grew to after each request; cuGraph scores nodes that have no edges. |
+
+<table>
+<tr>
+<td width="50%"><img src="docs/demo/gifs/02-ingest-and-search.gif" alt="Uploading documents, then searching them"></td>
+<td width="50%"><img src="docs/demo/gifs/03-refusals.gif" alt="A prompt injection, an internal URL, an unsupported file and an unknown host being refused"></td>
+</tr>
+<tr>
+<td align="center"><em>Upload, then search</em></td>
+<td align="center"><em>What gets refused</em></td>
+</tr>
+</table>
 
 ---
 
 ## Architecture
 
-```
-                         NeuralForge Stack
-    ┌──────────────────────────────────────────────────────┐
-    │                                                      │
-    │   ┌──────────────┐     ┌──────────────────────────┐  │
-    │   │  NeuralForge  │────▶│  NIM (TensorRT-LLM)      │  │
-    │   │  API :8090    │     │  Llama 3.1 8B    :8000   │  │
-    │   │               │     └──────────────────────────┘  │
-    │   │  FastAPI       │                                  │
-    │   │  cuGraph       │     ┌──────────────────────────┐  │
-    │   │  NeMo Rails    │────▶│  Triton Inference Server  │  │
-    │   │  Layered CTX   │     │  Embeddings      :8001   │  │
-    │   │               │     └──────────────────────────┘  │
-    │   │               │                                  │
-    │   │               │     ┌──────────────────────────┐  │
-    │   │               │────▶│  Qdrant                   │  │
-    │   │               │     │  Vector DB       :6333   │  │
-    │   └──────────────┘     └──────────────────────────┘  │
-    │                                                      │
-    │                     ┌────────────────┐                │
-    │                     │  NVIDIA GPU(s)  │                │
-    │                     │  CUDA 12.5      │                │
-    │                     └────────────────┘                │
-    └──────────────────────────────────────────────────────┘
+```mermaid
+flowchart TD
+  subgraph clients["Clients"]
+    ui["Web dashboard"]
+    sdk["Scripts and OpenAI SDKs"]
+    mcp["MCP clients"]
+  end
+  subgraph api["neuralforge-api (FastAPI, one process)"]
+    gate["Audit log and access checks"]
+    routes["Routes"]
+    jobs["Scheduler: discovery, blog scrape"]
+    rails["NeMo Guardrails (chat only)"]
+    core["Ingestion and retrieval"]
+    graph_engine["Graph engine (cuGraph or networkx)"]
+  end
+  subgraph outside["Other services"]
+    llm["NIM or another OpenAI-compatible server"]
+    triton["Triton: embeddings"]
+    blogs["Public blogs"]
+  end
+  subgraph store["Persistence"]
+    qdrant[("Qdrant: passages")]
+    parquet[("Parquet: graph")]
+  end
+
+  ui --> gate
+  sdk --> gate
+  mcp --> gate
+  gate --> routes
+  routes --> rails
+  routes --> core
+  routes --> graph_engine
+  jobs --> core
+  jobs --> graph_engine
+  rails --> llm
+  routes --> llm
+  jobs --> llm
+  core --> triton
+  core --> blogs
+  core --> qdrant
+  graph_engine --> parquet
 ```
 
-**Four containers, one GPU, no cloud calls at run time.**
+Every request is logged, and every route except `/health` sits behind the access check. The chat route is the only one behind the guardrails. The scheduler runs inside the API process, so run one worker.
+
+**Four containers, one GPU.**
 
 | Container | Role | NVIDIA Tech | Port |
 |:---|:---|:---|:---|
@@ -82,6 +131,152 @@ Most knowledge platforms choose between cloud convenience and data control. Neur
 | `neuralforge-nim` | LLM inference (TensorRT-LLM optimized) | NIM, TensorRT-LLM | 8000 |
 | `neuralforge-triton` | Embeddings | Triton Inference Server | 8001 |
 | `neuralforge-qdrant` | Vector storage | -- | 6333 |
+
+### A document going in, a question coming out
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor C as Client
+  participant A as API
+  participant G as Guardrails
+  participant T as Triton
+  participant Q as Qdrant
+  participant E as Graph engine
+  participant M as Model server
+
+  Note over C,E: Ingest
+  C->>A: POST /api/ingest/documents
+  alt unsupported type, no text, or too large
+    A-->>C: 400 or 413
+  else accepted
+    A->>A: mask personal data, cut into passages
+    A->>T: embed document name and passage
+    A->>Q: upsert (ids come from the content)
+    alt nothing stored
+      A-->>C: 502, safe to retry
+    else stored
+      A->>E: add the creator as an expert
+      A-->>C: 200 with chunks, ingested, failed
+    end
+  end
+
+  Note over C,M: Ask
+  C->>A: POST /v1/chat/completions
+  A->>G: mask history, judge the last message
+  alt message blocked
+    A-->>C: 403
+  else rail cannot run
+    A-->>C: 503
+  else allowed
+    A->>E: graph lines, when the question text matches a node or topic
+    A->>T: embed the question
+    A->>Q: nearest candidates
+    Note over A: Drop weak matches, rank, fit to a token budget.<br/>If retrieval fails, answer without context and say so.
+    A->>M: question and context
+    alt model unreachable
+      A-->>C: 502
+    else answered
+      A->>G: attribution check
+      A-->>C: answer, with provenance when anything was retrieved
+    end
+  end
+```
+
+### What is stored
+
+```mermaid
+erDiagram
+  NODE ||--o{ EDGE : "source of"
+  NODE ||--o{ EDGE : "target of"
+  NODE ||--o{ PASSAGE : "expert name is the creator"
+  NODE {
+    string id
+    string name
+    string node_type "expert, concept, tool and others"
+    string description
+    dict metadata
+    string created_at
+  }
+  EDGE {
+    string id
+    string source_id
+    string target_id
+    string edge_type "expert_in, contradicts and others"
+    float weight
+    float confidence
+    string source "manual, auto-discovered or mined"
+    list evidence
+    string valid_from
+    string valid_to "empty while it still holds"
+  }
+  PASSAGE {
+    string id "from creator, source, position and text"
+    string text "masked"
+    string creator
+    string title
+    string source
+    string source_type
+    int chunk_index
+    string ingested_at
+  }
+```
+
+Nodes and edges are Parquet files. Passages and their 768-dimension vectors are in Qdrant.
+
+---
+
+## Walkthrough
+
+Each screen below is from the recorded run. The data is fictional and the model is a local 8B model, so its wording will differ from run to run.
+
+### 1. A fresh install
+
+![Dashboard with no documents](docs/demo/screenshots/01-overview-empty.png)
+
+**In:** nothing yet. **Out:** 20 starter concept nodes, no passages, no experts. The status dot stays yellow until the first upload creates the collection.
+
+### 2. Upload
+
+![Three uploads and their responses](docs/demo/screenshots/02-ingest.png)
+
+**In:** a file and the name of who wrote it. **Guarantee:** in document text, titles and file names, email addresses, US-format phone numbers, dashed SSNs, 16-digit card numbers and most IPv4 addresses are masked before anything is embedded or stored. Creator names, source URLs, the audit log, IPv6, other number formats, names and street addresses are not. **Out:** how many passages were cut, stored and failed, and what was masked.
+
+### 3. Dashboard
+
+![Dashboard after ingestion](docs/demo/screenshots/03-dashboard.png)
+
+**Out:** each creator is now an expert node with a passage count.
+
+### 4. Search
+
+![Search results for a device lock question](docs/demo/screenshots/04-search.png)
+
+**In:** a question. **Out:** passages with their creator and similarity. The API returns this control as one passage; the dashboard shows its first lines.
+
+### 5. Ask
+
+![Generated answer with provenance](docs/demo/screenshots/05-chat-provenance.png)
+
+**In:** an OpenAI-style chat request. **Guarantee:** passages below `RETRIEVAL_MIN_SCORE` are not shown to the model. **Out:** the answer, plus the creators of the passages retrieved for it. Some passages may be trimmed to fit the token budget.
+
+### 6. Refusals
+
+![Five refused or masked requests](docs/demo/screenshots/06-safety.png)
+
+**In:** a prompt injection, a URL on the local machine, an unsupported file, and a request under an unknown host name. **Out:** `403`, `400`, `400`, `403`. The last entry shows a stored passage with its personal data masked.
+
+### 7. Relationships
+
+![An expert with an expert_in and a contradicts edge](docs/demo/screenshots/07-expert-detail.png)
+
+**In:** edges posted to the graph API (the demo adds these itself; the discovery job was not part of the run). **Out:** the expert's connections.
+
+### 8. Check the service
+
+![Health, graph totals and contradictions](docs/demo/screenshots/08-verification.png)
+
+**Out:** service health, node and edge totals, and recorded contradictions.
 
 ---
 
@@ -127,6 +322,25 @@ Clients then send the key as `X-API-Key` or `Authorization: Bearer`. A browser p
 
 ---
 
+## Run the Demo Yourself
+
+One command records everything under `docs/demo/` again, replacing the files there:
+
+```bash
+python3 scripts/demo/run_demo_capture.py
+```
+
+It starts its own Qdrant and CPU Triton containers and the app on random loopback ports, loads fictional documents, drives a headless browser, checks the page text and reads the pictures and video frames (two a second) with OCR for private data, and removes what it started. The app it starts gets no `.env` values and no existing data; the privacy check reads local `.env*` files only to make sure none of their secrets appear in the output. It needs:
+
+- Docker, and the CPU embedding model: `python scripts/download_model.py --cpu --repo triton/.local-models`
+- the app's requirements in `.venv` (see [Setup Without a GPU](docs/SETUP_WITHOUT_GPU.md))
+- a local model server: Ollama with `llama3.1:8b-instruct-q4_K_M` by default, or `--llm-url` and `--llm-model`
+- for the script itself: `pip install playwright httpx pillow`, then `playwright install chromium`
+- `ffmpeg` on your `PATH`, or `pip install imageio-ffmpeg`
+- `tesseract`, to read the pictures and video frames during the privacy check
+
+---
+
 ## Ingest Your First Expert
 
 ```python
@@ -166,7 +380,7 @@ curl -X POST http://localhost:8090/v1/chat/completions \
   -d '{"messages": [{"role": "user", "content": "What is LoRA and why does it work?"}]}'
 ```
 
-Every response flows through 4 context layers:
+Context is assembled in layers. A chat request uses layers 0 to 2; `/api/search` can add layer 3:
 
 | Layer | Source | Purpose |
 |:---|:---|:---|
@@ -219,7 +433,7 @@ With RAPIDS cuGraph installed, PageRank and community detection run on the GPU; 
 | **Louvain** | Detects communities in the graph | Expert clustering by domain |
 | **BFS Traversal** | Walks the graph from any node | "Show me everything connected to LoRA" |
 | **Shortest Path** | Finds the connection between two nodes | "How is Expert A related to Concept B?" |
-| **Temporal Filtering** | Valid-from/to on every edge | "What was the consensus in 2023?" |
+| **Temporal Filtering** | Valid-from/to on every edge | "Leave expired relationships out of answers" |
 
 ---
 
@@ -227,9 +441,9 @@ With RAPIDS cuGraph installed, PageRank and community detection run on the GPU; 
 
 Requests to `/v1/chat/completions` pass through NeMo Guardrails:
 
-- **PII masking** of user, assistant and tool messages, tool-call arguments included, before the model sees them (email, US phone, SSN, card and IP address patterns).
+- **PII masking** of user, assistant and tool messages, tool-call arguments included, before the model sees them (email, US phone, dashed SSN, 16-digit card and IPv4 patterns).
 - **Input check:** the model judges whether the message tries to override its instructions or asks for serious harm. Set `GUARDRAILS_TOPIC` to also refuse off-topic questions.
-- **Attribution check:** if the answer credits a person the graph does not contain, a caution is appended.
+- **Attribution check:** if the answer credits someone the graph does not contain, in a form such as "According to X" or "X Y argues", a caution is appended.
 
 Retrieved passages below `RETRIEVAL_MIN_SCORE` are not given to the model. A rail that cannot run fails the request with `503`. The other endpoints are not covered by the rails, and the `X-NeuralForge-Bypass` header skips them. See the [Guardrails Guide](docs/GUARDRAILS_GUIDE.md).
 
@@ -270,7 +484,8 @@ neuralforge/
     mcp/              # Model Context Protocol integration
   triton/models/      # Triton model repository (embedding)
   examples/           # Example scripts for the running API
-  scripts/            # Model download
+  scripts/            # Model download, GPU and smoke checks
+    demo/             # Records the demo under docs/demo/
   tests/              # Test suite (pytest)
   docs/               # Architecture, guides, NVIDIA stack docs
 ```

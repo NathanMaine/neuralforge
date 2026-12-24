@@ -123,15 +123,19 @@ The script downloads a pinned revision, checks its SHA-256, and adds mean poolin
 
 NeMo Guardrails provides programmable safety rails at three points in the pipeline:
 
-```
-User Query ──> [Input Rails] ──> Retrieval and generation ──> [Output Rails] ──> Response
+```mermaid
+flowchart LR
+  query["User query"] --> rails_in["Input rails"]
+  rails_in --> work["Retrieval and generation"]
+  work --> rails_out["Output rails"]
+  rails_out --> response["Response"]
 ```
 
 ### Rails Configured
 
 | Rail | Stage | Purpose |
 |:---|:---|:---|
-| `mask pii input` | Input | Masks personal data in the latest user message |
+| `mask pii input` | Input | Masks personal data in user, assistant and tool messages |
 | `self check input` | Input | The model judges instruction overrides and, optionally, topic |
 | `check attribution` | Output | Cautions about credited experts the graph does not contain |
 

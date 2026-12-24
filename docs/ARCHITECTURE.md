@@ -16,28 +16,22 @@ Deep dive on system design, data flow, and component interactions.
 
 ## System Overview
 
-```
-User Query
-    |
-    v
-[Input Rails] ──> Mask PII, model input check
-    |
-    v
-[Layered Context Engine]
-    |
-    ├── Layer 0: System Identity / Persona
-    ├── Layer 1: cuGraph Context (PageRank, Contradictions)
-    ├── Layer 2: Compressed Vector Search (Qdrant + Triton + AAAK)
-    └── Layer 3: Deep Search (uncompressed high-relevance)
-    |
-    v
-[NIM LLM Generation] ──> TensorRT-LLM optimized inference
-    |
-    v
-[Output Rails] ──> Attribution check
-    |
-    v
-Response + Sources
+```mermaid
+flowchart TD
+  chat["Chat request"] --> rails_in["Input rails: mask personal data, judge the message"]
+  rails_in -- "blocked" --> refused["403"]
+  rails_in --> l0
+  subgraph layers["Layered context"]
+    l0["Layer 0: identity and rules"]
+    l1["Layer 1: graph lines, when the question text matches a node or topic"]
+    l2["Layer 2: compressed passages from vector search"]
+    l3["Layer 3: uncompressed passages"]
+    l0 --> l1 --> l2
+  end
+  l2 --> model["Model server generates the answer"]
+  search["GET /api/search"] -.-> l3
+  model --> rails_out["Output rail: attribution check"]
+  rails_out --> answer["Answer with provenance"]
 ```
 
 ---
@@ -59,7 +53,7 @@ FastAPI application with:
 | `triton_client.py` | Batch embedding with TTL cache via Triton Inference Server |
 | `qdrant_client.py` | Vector search, upsert, scroll operations against Qdrant |
 | `embeddings.py` | High-level embedding API with batching and caching |
-| `sync.py` | Single write path ensuring Qdrant + cuGraph consistency |
+| `sync.py` | Adds a creator to the graph as an expert once their passages are stored |
 | `models.py` | Pydantic v2 data models (SearchResult, IngestJob, etc.) |
 | `utils.py` | Shared utilities |
 
@@ -71,13 +65,23 @@ FastAPI application with:
 | `store.py` | Parquet-backed graph persistence with full CRUD and temporal filtering |
 | `models.py` | Graph data models (Node, Edge, NodeType, EdgeType, Contradiction) |
 | `discovery.py` | Auto-discovery of expert relationships via NIM classification |
-| `bootstrap.py` | Initial graph construction from ingested data |
+| `bootstrap.py` | Seeds an empty graph with the creators already in Qdrant and 20 starter concepts |
 
 **Node types:** expert, concept, technique, tool, dataset, model, paper, institution
 
 **Edge types:** 18 relationship types including `agrees_with`, `contradicts`, `supersedes`, `expert_in`, `depends_on`, `incompatible_with`, `cites`, and more.
 
-**Edge sources:** manual, auto-discovered, mined (from conversation logs)
+**Edge sources:** manual and auto-discovered. The conversation miner counts relationships but does not store them.
+
+**Edge lifetime:** an edge is current from creation. One expired with the MCP `expire_edge` tool is kept as history; one deleted through the API is removed.
+
+```mermaid
+stateDiagram-v2
+  [*] --> Current: created
+  Current --> History: expire_edge (MCP)
+  Current --> [*]: deleted
+  History --> [*]: deleted
+```
 
 ### Ingestion Pipeline (`forge/ingest/`)
 
@@ -129,63 +133,35 @@ Layer 3 (Deep):        Remaining budget
 
 ## Data Flow: Ingestion
 
-```
-Source (blog/documents/conversations)
-    |
-    v
-[Scraper/Loader] ──> Raw content extraction
-    |
-    v
-[PII Scrubber] ──> Remove personal information
-    |
-    v
-[Chunker] ──> Semantic boundary detection + overlap
-    |
-    v
-[Triton Embedding] ──> 768-dim vectors (batched, cached)
-    |
-    v
-[Sync Layer] ──> Atomic writes to both stores
-    ├── Qdrant (vectors + metadata)
-    └── Graph Store (expert node)
+```mermaid
+flowchart TD
+  source["Documents, blogs, chat exports"] --> load["Load or scrape"]
+  load --> pii["Mask personal data"]
+  pii --> cut["Cut into passages; document uploads restart at control headings"]
+  cut --> embed["Embed with Triton (768 dimensions)"]
+  embed --> upsert["Upsert to Qdrant; ids come from the content"]
+  upsert --> stored{"Anything stored?"}
+  stored -- "no" --> failed["502 for an upload: safe to retry"]
+  stored -- "yes" --> expert["Add the creator as an expert node"]
+  expert --> event["Publish a dashboard event (uploads and requested scrapes)"]
 ```
 
 ---
 
 ## Data Flow: Query
 
-```
-User Query
-    |
-    v
-[Input Rails] ──> Mask PII, model input check
-    |
-    v
-[Embedding] ──> Query vector via Triton
-    |
-    v
-[Qdrant Search] ──> Top-K candidate chunks
-    |
-    v
-[Relevance Filter] ──> Drop passages below RETRIEVAL_MIN_SCORE
-    |
-    v
-[cuGraph Context] ──> PageRank authority + contradiction detection
-    |
-    v
-[AAAK Compression] ──> Fact-preserving compression for Layer 2
-    |
-    v
-[Budget Allocation] ──> Distribute tokens across 4 layers
-    |
-    v
-[NIM Generation] ──> TensorRT-LLM optimized LLM response
-    |
-    v
-[Output Rails] ──> Check attribution
-    |
-    v
-Response + Sources + Provenance
+```mermaid
+flowchart TD
+  guard["Mask the history and judge the last message"] --> graph_ctx["Read graph lines that match the question text"]
+  graph_ctx --> embed["Embed the question with Triton"]
+  embed --> near["30 nearest candidates from Qdrant"]
+  near --> floor["Drop passages below RETRIEVAL_MIN_SCORE"]
+  floor --> rank["Take turns between similarity and BM25 order, keep 10"]
+  rank --> budget["Compress; passages get about half of a 2000 token budget"]
+  budget --> model["Model server answers"]
+  model --> attribution["Attribution check and provenance"]
+  embed -. "retrieval fails" .-> bare["No context; report retrieval_error"]
+  bare --> model
 ```
 
 ---
@@ -196,7 +172,7 @@ Response + Sources + Provenance
 
 - **Collection:** `neuralforge` (configurable)
 - **Vector size:** 768 dimensions (nomic-embed-text v1.5)
-- **Payload fields:** expert, title, source, chunk_index, created_at, tags
+- **Payload fields:** text, creator, title, source, source_type, chunk_index, ingested_at
 - **Persistence:** Docker volume (`qdrant-data`)
 
 ### Graph Store (Parquet)

@@ -10,8 +10,16 @@ A request with the `X-NeuralForge-Bypass: true` header skips both the rails and 
 
 ## The rails
 
-```
-latest user message ──> mask PII ──> input check ──> retrieval ──> model ──> attribution check ──> answer
+```mermaid
+flowchart LR
+  message["Latest user message"] --> mask["Mask personal data"]
+  mask --> check{"Input check"}
+  check -- "blocked" --> blocked["403"]
+  check -- "cannot run" --> unavailable["503"]
+  check -- "allowed" --> retrieval["Retrieval"]
+  retrieval --> model["Model"]
+  model --> attribution["Attribution check"]
+  attribution --> answer["Answer"]
 ```
 
 | Rail | Stage | What it does |
