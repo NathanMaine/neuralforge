@@ -177,6 +177,47 @@ def test_one_discovery_keeps_a_bounded_number_of_addresses(monkeypatch):
     assert len(_discover_sitemap(_BASE)) == 50_000
 
 
+def test_a_repeated_address_takes_one_place_toward_the_limit(monkeypatch):
+    # One file read under two spellings must not use up the room for the next.
+    pages = "".join(f"<loc>{_BASE}/page-{n}</loc>" for n in range(30_000))
+    _site(monkeypatch, {
+        f"{_BASE}/robots.txt": f"Sitemap: {_BASE}/www.xml\nSitemap: {_BASE}/blog.xml\n",
+        f"{_BASE}/sitemap.xml": pages,
+        f"{_BASE}/www.xml": pages,
+        f"{_BASE}/blog.xml": f"<loc>{_BASE}/post-1</loc>",
+    })
+
+    urls = _discover_sitemap(_BASE)
+
+    assert f"{_BASE}/post-1" in urls
+    assert len(urls) == 30_001
+
+
+def test_no_more_sitemaps_are_asked_for_once_the_addresses_are_full(monkeypatch, caplog):
+    full = "".join(f"<loc>{_BASE}/post-{n}</loc>" for n in range(50_000))
+    asked = _site(monkeypatch, {
+        f"{_BASE}/robots.txt": f"Sitemap: {_BASE}/later.xml\n",
+        f"{_BASE}/sitemap.xml": full,
+    })
+
+    _discover_sitemap(_BASE)
+
+    assert asked == [f"{_BASE}/robots.txt", f"{_BASE}/sitemap.xml"]
+    assert "limit" in caplog.text
+
+
+def test_an_index_is_not_read_further_once_the_addresses_are_full(monkeypatch):
+    full = "".join(f"<loc>{_BASE}/post-{n}</loc>" for n in range(50_000))
+    asked = _site(monkeypatch, {
+        f"{_BASE}/sitemap.xml": f"<loc>{_BASE}/sitemap-1.xml</loc><loc>{_BASE}/sitemap-2.xml</loc>",
+        f"{_BASE}/sitemap-1.xml": full,
+    })
+
+    _discover_sitemap(_BASE)
+
+    assert f"{_BASE}/sitemap-2.xml" not in asked
+
+
 def test_only_the_first_500_kib_of_robots_txt_is_read(monkeypatch):
     # RFC 9309 asks crawlers to read at least that much.
     padding = "# padding\n" * 60_000
@@ -192,6 +233,35 @@ def test_only_the_first_500_kib_of_robots_txt_is_read(monkeypatch):
 # ---------------------------------------------------------------------------
 # Discovery -- RSS
 # ---------------------------------------------------------------------------
+
+
+def test_feeds_keep_a_bounded_number_of_addresses(monkeypatch, caplog):
+    listed = "".join(f"<link>{_BASE}/post-{n}</link>" for n in range(60_000))
+    asked = _site(monkeypatch, {f"{_BASE}/feed": listed})
+
+    assert len(_discover_rss(_BASE)) == 50_000
+    assert asked == [f"{_BASE}/feed"]  # the other feeds would add nothing
+    assert "limit" in caplog.text
+
+
+def test_crawling_keeps_a_bounded_number_of_addresses(monkeypatch, caplog):
+    links = "".join(f'<a href="/blog/{n}">x</a>' for n in range(60_000))
+    _site(monkeypatch, {_BASE: links})
+
+    assert len(_discover_crawl(_BASE)) == 50_000
+    assert "limit" in caplog.text
+
+
+def test_feeds_and_links_drop_addresses_too_long_to_be_real(monkeypatch):
+    longest = f"{_BASE}/blog/".ljust(2047, "a")
+    too_long = longest + "a"
+    _site(monkeypatch, {
+        f"{_BASE}/feed": f'<link>{too_long}</link><link href="{too_long}"/><link>{longest}</link>',
+        _BASE: f'<a href="{too_long}">x</a><a href="{longest}">x</a>',
+    })
+
+    assert _discover_rss(_BASE) == [longest]
+    assert _discover_crawl(_BASE) == [longest]
 
 
 class TestDiscoverRss:

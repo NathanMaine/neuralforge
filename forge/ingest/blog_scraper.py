@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urljoin, urlparse
@@ -30,7 +31,7 @@ _OLD_SOURCES_PATH = Path(__file__).parent / "sources.json"
 
 # What one discovery reads, however many files a site names.
 _MAX_SITEMAPS = 500
-_MAX_URLS = 50_000  # the most one sitemap file may list
+_MAX_URLS = 50_000  # kept by each strategy; the most one sitemap file may list
 _MAX_ADDRESS = 2048  # a sitemap address is shorter than this
 _MAX_ROBOTS_CHARS = 500 * 1024  # RFC 9309 asks crawlers to read at least this
 
@@ -119,6 +120,25 @@ def _listed(sitemap: str) -> list[str]:
     return [loc for loc in found if len(loc) < _MAX_ADDRESS]
 
 
+def _keep(found: dict[str, None], addresses: Iterable[str]) -> bool:
+    """Add *addresses* to *found*, each once, leaving out any too long to be real.
+
+    Returns False when *found* is full and an address had to be left out.
+    """
+    for address in addresses:
+        if len(address) >= _MAX_ADDRESS or address in found:
+            continue
+        if len(found) >= _MAX_URLS:
+            return False
+        found[address] = None
+    return True
+
+
+def _matches(pattern: str, text: str) -> Iterator[str]:
+    """The first group of each match, one at a time: a page can hold millions."""
+    return (match.group(1) for match in re.finditer(pattern, text))
+
+
 def _discover_sitemap(base_url: str) -> list[str]:
     """Discover article URLs from sitemap.xml.
 
@@ -130,7 +150,7 @@ def _discover_sitemap(base_url: str) -> list[str]:
     list[str]
         Discovered article URLs.
     """
-    urls: list[str] = []
+    found: dict[str, None] = {}  # in the order first seen
     sitemap_candidates = [
         urljoin(base_url, "/sitemap.xml"),
         urljoin(base_url, "/sitemap_index.xml"),
@@ -157,7 +177,7 @@ def _discover_sitemap(base_url: str) -> list[str]:
     for sitemap_url in sitemap_candidates:
         if sitemap_url in asked:
             continue
-        if fetched >= _MAX_SITEMAPS or len(urls) >= _MAX_URLS:
+        if fetched >= _MAX_SITEMAPS or len(found) >= _MAX_URLS:
             cut = True
             break
         fetched += 1
@@ -177,7 +197,7 @@ def _discover_sitemap(base_url: str) -> list[str]:
                 if "sitemap" in loc.lower() and loc.endswith(".xml"):
                     if loc in asked:
                         continue
-                    if fetched >= _MAX_SITEMAPS or len(urls) >= _MAX_URLS:
+                    if fetched >= _MAX_SITEMAPS or len(found) >= _MAX_URLS:
                         cut = True
                         continue
                     fetched += 1
@@ -190,7 +210,7 @@ def _discover_sitemap(base_url: str) -> list[str]:
                         )
                         if sub_resp.ok:
                             sub_locs = _listed(sub_resp.text)
-                            urls.extend(sub_locs)
+                            cut |= not _keep(found, sub_locs)
                             # An index is only expanded when read from the
                             # top, so let robots.txt name it again.
                             if any("sitemap" in s.lower() and s.endswith(".xml")
@@ -199,13 +219,13 @@ def _discover_sitemap(base_url: str) -> list[str]:
                     except requests.RequestException:
                         pass
                 else:
-                    urls.append(loc)
+                    cut |= not _keep(found, [loc])
         except requests.RequestException:
             continue
 
-    if cut or len(urls) > _MAX_URLS:
+    if cut:
         logger.warning("Stopped reading the sitemaps of %s at the limit", base_url)
-    return urls[:_MAX_URLS]
+    return list(found)
 
 
 def _discover_rss(base_url: str) -> list[str]:
@@ -219,10 +239,14 @@ def _discover_rss(base_url: str) -> list[str]:
     list[str]
         Discovered article URLs.
     """
-    urls: list[str] = []
+    found: dict[str, None] = {}
+    cut = False
     feed_paths = ["/feed", "/rss", "/atom.xml", "/feed.xml", "/rss.xml", "/index.xml"]
 
     for path in feed_paths:
+        if len(found) >= _MAX_URLS:
+            cut = True
+            break
         feed_url = urljoin(base_url, path)
         try:
             resp = safe_get(
@@ -235,15 +259,17 @@ def _discover_rss(base_url: str) -> list[str]:
             # Extract <link> entries (RSS and Atom)
             # Patterns over fetched pages stop at "<": running past it lets
             # unclosed tags take quadratic time and stall the server.
-            links = [link.strip() for link in re.findall(r"<link>([^<]*)</link>", resp.text)]
-            urls.extend(links)
+            links = (link.strip() for link in _matches(r"<link>([^<]*)</link>", resp.text))
+            cut |= not _keep(found, links)
             # Also try href attribute (Atom)
-            href_links = re.findall(r'<link[^<>]+href=["\']([^"\'<>]+)["\']', resp.text)
-            urls.extend(href_links)
+            href_links = _matches(r'<link[^<>]+href=["\']([^"\'<>]+)["\']', resp.text)
+            cut |= not _keep(found, href_links)
         except requests.RequestException:
             continue
 
-    return urls
+    if cut:
+        logger.warning("Stopped reading the feeds of %s at the limit", base_url)
+    return list(found)
 
 
 def _discover_crawl(base_url: str) -> list[str]:
@@ -258,7 +284,7 @@ def _discover_crawl(base_url: str) -> list[str]:
     list[str]
         Discovered article URLs.
     """
-    urls: list[str] = []
+    found: dict[str, None] = {}
     try:
         resp = safe_get(
             base_url,
@@ -266,9 +292,9 @@ def _discover_crawl(base_url: str) -> list[str]:
             timeout=SCRAPE_REQUEST_TIMEOUT,
         )
         if not resp.ok:
-            return urls
+            return []
 
-        links = re.findall(r'href=["\']([^"\']+)["\']', resp.text)
+        links = _matches(r'href=["\']([^"\']+)["\']', resp.text)
         parsed_base = urlparse(base_url)
 
         article_patterns = re.compile(
@@ -290,13 +316,14 @@ def _discover_crawl(base_url: str) -> list[str]:
                 continue
 
             # Filter for article-like paths
-            if article_patterns.search(parsed.path):
-                urls.append(absolute)
+            if article_patterns.search(parsed.path) and not _keep(found, [absolute]):
+                logger.warning("Stopped reading the links of %s at the limit", base_url)
+                break
 
     except requests.RequestException:
         pass
 
-    return urls
+    return list(found)
 
 
 def discover_articles(

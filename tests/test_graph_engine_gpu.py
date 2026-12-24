@@ -156,9 +156,12 @@ def test_a_graph_without_edges_gives_every_node_its_own_community(gpu, tmp_path)
 _REPO = Path(__file__).resolve().parent.parent
 
 _STAND_IN = """
+class Column(list):
+    def to_pandas(self): return self
 class Graph:
     def __init__(self, directed=False): pass
-    def from_cudf_edgelist(self, frame, source, destination): pass
+    def from_cudf_edgelist(self, frame, source, destination):
+        self.names = [*frame[source], *frame[destination]]
 def pagerank(graph):
     {body}
 louvain = pagerank
@@ -170,12 +173,12 @@ from forge.graph import engine
 from forge.graph.models import EdgeType, NodeType
 from forge.graph.store import GraphStore
 print(engine.HAS_CUGRAPH)
+store = GraphStore(data_dir=tempfile.mkdtemp(dir=sys.argv[1]))
+a, b = (store.add_node(name, NodeType.concept).id for name in "ab")
+store.add_edge(a, b, EdgeType.related_to)
+graph = engine.GraphEngine(store)
+assert set(graph.pagerank()) == {a, b}
 if not engine.HAS_CUGRAPH:
-    store = GraphStore(data_dir=tempfile.mkdtemp(dir=sys.argv[1]))
-    a, b = (store.add_node(name, NodeType.concept).id for name in "ab")
-    store.add_edge(a, b, EdgeType.related_to)
-    graph = engine.GraphEngine(store)
-    assert len(graph.pagerank()) == 2
     assert len(graph.find_communities()) == 2
     assert graph.shortest_path(a, b) == [a, b]
 """
@@ -201,7 +204,8 @@ def test_a_gpu_that_cannot_be_used_leaves_the_graph_on_networkx(tmp_path):
 
 
 def test_a_gpu_that_works_is_used(tmp_path):
-    done = _start_with(tmp_path, "return {}")
+    done = _start_with(tmp_path, 'return {"vertex": Column(graph.names), '
+                                 '"pagerank": Column([0.5] * len(graph.names))}')
 
     assert done.returncode == 0, done.stderr[-800:]
     assert done.stdout.strip() == "True"
