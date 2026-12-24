@@ -42,7 +42,7 @@ def _example(store: GraphStore):
 
 def main() -> int:
     if not engine_module.HAS_CUGRAPH:
-        print("FAIL  cuGraph cannot be imported here, so the GPU path cannot be checked")
+        print("FAIL  cuGraph cannot run here, so the GPU path cannot be checked")
         return 1
 
     with tempfile.TemporaryDirectory() as folder:

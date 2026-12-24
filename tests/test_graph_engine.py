@@ -1,10 +1,13 @@
-"""Comprehensive tests for forge.graph.engine — 30+ tests using networkx fallback:
-traverse, pagerank, communities, shortest path, contradictions, mutations, buffering."""
+"""Comprehensive tests for forge.graph.engine (30+ tests):
+traverse, pagerank, communities, shortest path, contradictions, mutations, buffering.
+They run on whichever backend the machine has; those that look inside the graph
+ask for networkx."""
 import time
 
 import pytest
 
-from forge.graph.engine import GraphEngine, HAS_CUGRAPH
+from forge.graph import engine as engine_module
+from forge.graph.engine import GraphEngine
 from forge.graph.models import (
     Contradiction,
     Edge,
@@ -25,6 +28,12 @@ from forge.graph.store import GraphStore
 def store(tmp_path):
     """Fresh GraphStore backed by a temp directory."""
     return GraphStore(data_dir=str(tmp_path))
+
+
+@pytest.fixture
+def networkx_backend(monkeypatch):
+    """For tests that look inside the networkx graph, whatever this machine has."""
+    monkeypatch.setattr(engine_module, "HAS_CUGRAPH", False)
 
 
 @pytest.fixture
@@ -78,12 +87,9 @@ class TestEngineInit:
         eng = GraphEngine(store)
         assert eng._graph is None
 
+    @pytest.mark.usefixtures("networkx_backend")
     def test_load_creates_graph(self, engine):
         assert engine._graph is not None
-
-    def test_uses_networkx_fallback(self):
-        # We're running on macOS without cuGraph
-        assert not HAS_CUGRAPH
 
     def test_pending_lists_empty_after_load(self, engine):
         assert engine._pending_nodes == []
@@ -111,6 +117,7 @@ class TestMutations:
         assert len(engine._pending_nodes) == 1
         assert engine._pending_nodes[0]["id"] == n.id
 
+    @pytest.mark.usefixtures("networkx_backend")
     def test_add_node_updates_graph_incrementally(self, engine):
         n = engine.add_node(name="A", node_type=NodeType.expert)
         assert engine._graph.has_node(n.id)
@@ -133,6 +140,7 @@ class TestMutations:
         e = engine.add_edge(source_id=n1.id, target_id=n2.id, edge_type=EdgeType.related_to)
         assert len(engine._pending_edges) == 1
 
+    @pytest.mark.usefixtures("networkx_backend")
     def test_add_edge_updates_graph_incrementally(self, engine):
         n1 = engine.add_node(name="A", node_type=NodeType.concept)
         n2 = engine.add_node(name="B", node_type=NodeType.concept)
@@ -434,6 +442,7 @@ class TestGetGraphAsOf:
         eng.get_graph_as_of("2099-01-01T00:00:00")
         assert eng._graph.number_of_edges() == 5
 
+    @pytest.mark.usefixtures("networkx_backend")
     def test_past_date_removes_all_edges(self, populated_engine):
         eng, *_ = populated_engine
         eng.get_graph_as_of("2000-01-01T00:00:00")

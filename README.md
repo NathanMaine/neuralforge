@@ -425,7 +425,7 @@ Ranks experts who are linked to matching concept nodes, weighted by PageRank. Th
 
 ## Graph Algorithms
 
-With RAPIDS cuGraph installed, PageRank and community detection run on the GPU; without it, on networkx. BFS traversal, shortest path and temporal filtering run in Python over the stored edges, on the CPU. `scripts/gpu_check.py` compares the cuGraph results with networkx; they matched on a DGX Spark.
+With RAPIDS cuGraph and a GPU it can use, PageRank and community detection run on the GPU; otherwise on networkx. BFS traversal, shortest path and temporal filtering run in Python over the stored edges, on the CPU. `scripts/gpu_check.py` compares the cuGraph results with networkx; they matched on a DGX Spark.
 
 | Algorithm | What It Does | Use Case |
 |:---|:---|:---|

@@ -52,4 +52,4 @@ def test_without_cugraph_it_says_so(monkeypatch, capsys):
     monkeypatch.setattr(engine_module, "HAS_CUGRAPH", False)
 
     assert gpu_check.main() == 1
-    assert "cannot be imported" in capsys.readouterr().out
+    assert "cannot run here" in capsys.readouterr().out

@@ -1,7 +1,6 @@
 """GPU-accelerated graph engine for the NeuralForge knowledge graph.
 
-Uses cuGraph when available (GPU), falls back to networkx for CPU-only
-environments and testing.
+Uses cuGraph when it can run on a GPU, falls back to networkx otherwise.
 """
 import logging
 import time
@@ -28,13 +27,29 @@ logger = logging.getLogger(__name__)
 # PageRank damping factor: the default in networkx and in cuGraph.
 _DAMPING = 0.85
 
-try:
+
+def _can_use_cugraph() -> bool:
+    """Run cuGraph once: it imports on a machine whose GPU it cannot use."""
+    try:
+        import cudf
+        import cugraph
+
+        graph = cugraph.Graph(directed=True)
+        graph.from_cudf_edgelist(cudf.DataFrame({"src": ["a"], "dst": ["b"]}),
+                                 source="src", destination="dst")
+        cugraph.pagerank(graph)
+    except ImportError:
+        return False
+    except Exception as exc:  # driver, device and memory faults have their own types
+        logger.warning("cuGraph cannot use a GPU here, so graph algorithms run on networkx: %s", exc)
+        return False
+    return True
+
+
+HAS_CUGRAPH = _can_use_cugraph()
+if HAS_CUGRAPH:
     import cudf
     import cugraph
-
-    HAS_CUGRAPH = True
-except ImportError:
-    HAS_CUGRAPH = False
 
 # How often (seconds) the engine checks whether the store has changed
 _DEFAULT_RELOAD_INTERVAL = 300

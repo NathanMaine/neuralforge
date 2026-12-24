@@ -3,6 +3,10 @@
 The real library needs a GPU. These check what the engine asks of it;
 scripts/gpu_check.py checks its answers on real hardware.
 """
+import os
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import networkx
@@ -143,3 +147,61 @@ def test_a_graph_without_edges_gives_every_node_its_own_community(gpu, tmp_path)
 
     assert set(communities) == set(ids)
     assert len(set(communities.values())) == 3
+
+
+# ---------------------------------------------------------------------------
+# Which backend is chosen
+# ---------------------------------------------------------------------------
+
+_REPO = Path(__file__).resolve().parent.parent
+
+_STAND_IN = """
+class Graph:
+    def __init__(self, directed=False): pass
+    def from_cudf_edgelist(self, frame, source, destination): pass
+def pagerank(graph):
+    {body}
+louvain = pagerank
+"""
+
+_PROGRAM = """
+import sys, tempfile
+from forge.graph import engine
+from forge.graph.models import EdgeType, NodeType
+from forge.graph.store import GraphStore
+print(engine.HAS_CUGRAPH)
+if not engine.HAS_CUGRAPH:
+    store = GraphStore(data_dir=tempfile.mkdtemp(dir=sys.argv[1]))
+    a, b = (store.add_node(name, NodeType.concept).id for name in "ab")
+    store.add_edge(a, b, EdgeType.related_to)
+    graph = engine.GraphEngine(store)
+    assert len(graph.pagerank()) == 2
+    assert len(graph.find_communities()) == 2
+    assert graph.shortest_path(a, b) == [a, b]
+"""
+
+
+def _start_with(folder, pagerank_body: str):
+    """Start a fresh interpreter that finds stand-in cudf and cugraph first."""
+    (folder / "cudf.py").write_text("def DataFrame(data):\n    return data\n")
+    (folder / "cugraph.py").write_text(_STAND_IN.format(body=pagerank_body))
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(folder), str(_REPO)])}
+    return subprocess.run([sys.executable, "-c", _PROGRAM, str(folder)], cwd=_REPO,
+                          env=env, capture_output=True, text=True, timeout=120)
+
+
+def test_a_gpu_that_cannot_be_used_leaves_the_graph_on_networkx(tmp_path):
+    # RAPIDS imports without a GPU and fails only when it is first used.
+    done = _start_with(tmp_path, 'raise RuntimeError("cudaErrorInsufficientDriver")')
+
+    assert done.returncode == 0, done.stderr[-800:]
+    assert done.stdout.strip() == "False"
+    assert "cudaErrorInsufficientDriver" in done.stderr  # says why
+    assert "networkx" in done.stderr
+
+
+def test_a_gpu_that_works_is_used(tmp_path):
+    done = _start_with(tmp_path, "return {}")
+
+    assert done.returncode == 0, done.stderr[-800:]
+    assert done.stdout.strip() == "True"

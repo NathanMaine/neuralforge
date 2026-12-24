@@ -10,7 +10,7 @@ NeuralForge maintains a directed knowledge graph where:
 - **Nodes** represent experts, concepts, techniques, tools, datasets, models, papers, and institutions
 - **Edges** represent relationships (18 types) with temporal validity, confidence scores, and provenance
 
-PageRank and community detection call cuGraph when it is installed, and networkx otherwise. BFS traversal, shortest path and the other graph lookups run in Python over the stored edges, on the CPU.
+PageRank and community detection call cuGraph when it is installed and can use a GPU (checked once at startup), and networkx otherwise. BFS traversal, shortest path and the other graph lookups run in Python over the stored edges, on the CPU.
 
 On a DGX Spark, cuGraph's PageRank and community results matched networkx on an unweighted example graph (`scripts/gpu_check.py`).
 
@@ -283,5 +283,5 @@ DISCOVERY_MIN_SIMILARITY=0.65
 
 ## cuGraph and networkx
 
-NeuralForge uses cuGraph when it is installed, whatever the graph size, and networkx
+NeuralForge uses cuGraph when it is installed and can use a GPU, whatever the graph size, and networkx
 otherwise. The two have not been timed against each other here.
