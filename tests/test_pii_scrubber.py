@@ -268,3 +268,14 @@ class TestStandardsDocumentsStayReadable:
             scrubbed, counts = scrub_pii(f"The host is {address}.")
 
             assert address not in scrubbed and counts == {"ip_address": 1}, address
+
+    def test_a_clause_number_in_brackets_survives(self):
+        for text in ("See (252.204-7012).", "the clause(252.204-7012) applies"):
+            assert scrub_pii(text) == (text, {}), text
+
+    def test_an_address_written_with_its_port_is_removed(self):
+        # The form tcpdump and netstat print.
+        scrubbed, counts = scrub_pii("src 10.0.4.93.51234 > 192.168.1.1.443")
+
+        assert "10.0.4.93" not in scrubbed and "192.168.1.1" not in scrubbed
+        assert counts == {"ip_address": 2}

@@ -16,16 +16,17 @@ PII_PATTERNS: dict[str, re.Pattern] = {
     ),
     # DFARS clause numbers (252.204-7012) have the shape of a phone number.
     "phone": re.compile(
-        r"\b(?:\+?1[-.\s]?)?(?!252\.\d{3}-7\d{3}\b)"
-        r"\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b"
+        r"\b(?:\+?1[-.\s]?)?\(?(?!252\.\d{3}-7\d{3}\b)"
+        r"\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b"
     ),
     "credit_card": re.compile(r"\b(?:\d{4}[-\s]?){3}\d{4}\b"),
     # Not section numbers (4.2.2.1: four single digits, so public resolvers
-    # such as 8.8.8.8 stay too) and not part of a longer number (an OID).
+    # such as 8.8.8.8 stay too) and not the tail of a longer number (an OID).
+    # A number after the quad is allowed: tools print address.port.
     "ip_address": re.compile(
         r"\b(?<!\d\.)(?!(?:\d\.){3}\d\b)"
         r"(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}"
-        r"(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b(?!\.\d)"
+        r"(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b"
     ),
 }
 

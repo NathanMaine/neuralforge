@@ -233,6 +233,18 @@ class TestKeywordRanking:
 
         assert set(top) >= {"near0", "near1", "near2", "near3", "near4", "exact"}
 
+    def test_each_word_match_takes_its_turn(self):
+        from forge.api.routes.search import rank_by_keywords
+
+        near = [_hit(f"near{i}", 0.9 - i / 100, "Users must sign the form.")
+                for i in range(20)]
+        far = [_hit("first", 0.3, "Preserve images of affected systems."),
+               _hit("second", 0.2, "Keep the images.")]
+
+        ranked = rank_by_keywords(near + far, "preserve images")
+
+        assert [h["expert"] for h in ranked][:4] == ["near0", "first", "near1", "second"]
+
     def test_a_long_preamble_does_not_hide_the_question(self):
         from forge.api.routes.search import _extract_keywords
 
