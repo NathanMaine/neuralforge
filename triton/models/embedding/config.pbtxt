@@ -42,6 +42,7 @@ instance_group [
   {
     count: 1
     kind: KIND_GPU
+    gpus: [0]
   }
 ]
 
@@ -52,3 +53,11 @@ dynamic_batching {
 
 # No TensorRT: it builds an engine for every new input length, and the
 # batches sent here vary. On the DGX Spark each build held about 2 GB.
+
+# GPU memory. ONNX Runtime keeps whatever its arena has grown to, which on the
+# DGX Spark (GPU and system share memory) passed 4 GB. These give it back
+# after each request. Keep them after instance_group: the CPU copy made by
+# scripts/download_model.py drops everything that follows it.
+parameters { key: "memory.enable_memory_arena_shrinkage" value: { string_value: "gpu:0" } }
+parameters { key: "arena_extend_strategy" value: { string_value: "1" } }
+parameters { key: "enable_mem_pattern" value: { string_value: "0" } }

@@ -45,3 +45,13 @@ def test_pooling_averages_real_tokens_only_and_normalizes(tmp_path):
     mask = np.array([[1, 1, 0]], dtype=np.int64)
     result = session.run(None, {"hidden": hidden, "attention_mask": mask})[0]
     np.testing.assert_allclose(result, [[0.6, 0.8]], rtol=1e-6)
+
+
+def test_the_cpu_config_drops_the_gpu_memory_settings():
+    # One of them names a GPU, which a CPU session does not have.
+    config = (SCRIPT.parent.parent / "triton/models/embedding/config.pbtxt").read_text()
+
+    cpu = _load_script().cpu_config(config)
+
+    assert "kind: KIND_CPU" in cpu
+    assert "parameters" not in cpu and "gpus" not in cpu

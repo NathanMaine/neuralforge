@@ -159,6 +159,22 @@ def test_the_embedding_model_does_not_use_tensorrt():
     assert "kind: KIND_GPU" in body
 
 
+def test_the_embedding_model_gives_gpu_memory_back():
+    # ONNX Runtime keeps whatever its memory arena has grown to. On the DGX
+    # Spark, whose GPU shares the machine's memory, that passed 4 GB.
+    config = (_ROOT / "triton" / "models" / "embedding" / "config.pbtxt").read_text()
+    settings = dict(re.findall(
+        r'^parameters \{ key: "([^"]+)" value: \{ string_value: "([^"]+)" \} \}$', config, re.M))
+
+    assert settings == {
+        "memory.enable_memory_arena_shrinkage": "gpu:0",
+        "arena_extend_strategy": "1",  # grow by what is asked for
+        "enable_mem_pattern": "0",  # input shapes vary from batch to batch
+    }
+    # "gpu:0" names one device, so the model must not run on any other.
+    assert re.search(r"kind: KIND_GPU\s+gpus: \[0\]", config)
+
+
 def test_compose_passes_the_chat_template_settings_to_the_app():
     environment = _compose()["services"]["neuralforge"]["environment"]
 
