@@ -170,11 +170,23 @@ def test_an_address_too_long_for_a_sitemap_is_not_kept(monkeypatch):
     assert _discover_sitemap(_BASE) == [longest]
 
 
-def test_one_discovery_keeps_a_bounded_number_of_addresses(monkeypatch):
+def test_one_discovery_keeps_a_bounded_number_of_addresses(monkeypatch, caplog):
     listed = "".join(f"<loc>{_BASE}/post-{n}</loc>" for n in range(60_000))
-    _site(monkeypatch, {f"{_BASE}/sitemap.xml": listed})
+    _site(monkeypatch, {f"{_BASE}/sitemap_index.xml": listed})  # the last one read
 
     assert len(_discover_sitemap(_BASE)) == 50_000
+    assert "limit" in caplog.text
+
+
+def test_a_sitemap_listed_by_an_index_keeps_a_bounded_number_of_addresses(monkeypatch, caplog):
+    listed = "".join(f"<loc>{_BASE}/post-{n}</loc>" for n in range(60_000))
+    _site(monkeypatch, {
+        f"{_BASE}/sitemap_index.xml": f"<loc>{_BASE}/sitemap-1.xml</loc>",
+        f"{_BASE}/sitemap-1.xml": listed,
+    })
+
+    assert len(_discover_sitemap(_BASE)) == 50_000
+    assert "limit" in caplog.text
 
 
 def test_a_repeated_address_takes_one_place_toward_the_limit(monkeypatch):
@@ -244,12 +256,19 @@ def test_feeds_keep_a_bounded_number_of_addresses(monkeypatch, caplog):
     assert "limit" in caplog.text
 
 
+def test_an_atom_feed_keeps_a_bounded_number_of_addresses(monkeypatch):
+    listed = "".join(f'<link href="{_BASE}/post-{n}"/>' for n in range(60_000))
+    _site(monkeypatch, {f"{_BASE}/feed": listed})
+
+    assert len(_discover_rss(_BASE)) == 50_000
+
+
 def test_crawling_keeps_a_bounded_number_of_addresses(monkeypatch, caplog):
     links = "".join(f'<a href="/blog/{n}">x</a>' for n in range(60_000))
     _site(monkeypatch, {_BASE: links})
 
     assert len(_discover_crawl(_BASE)) == 50_000
-    assert "limit" in caplog.text
+    assert caplog.text.count("Stopped reading the links") == 1  # and it stops there
 
 
 def test_feeds_and_links_drop_addresses_too_long_to_be_real(monkeypatch):
