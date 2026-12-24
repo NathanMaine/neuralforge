@@ -54,7 +54,7 @@ class TestHealthEndpoint:
     def test_health_has_version(self, client):
         with patch("forge.core.qdrant_client.get_status", return_value="green"):
             data = client.get("/health").json()
-        assert data["version"] == "1.0.0"
+        assert data["version"] == "0.2.0"
 
     def test_health_has_status(self, client):
         with patch("forge.core.qdrant_client.get_status", return_value="green"):
@@ -109,7 +109,7 @@ class TestLifespan:
 
     def test_app_version(self, _patch_lifespan):
         from forge.api.main import app
-        assert app.version == "1.0.0"
+        assert app.version == "0.2.0"
 
     def test_get_graph_store_returns_store(self, _patch_lifespan):
         from forge.api.main import app

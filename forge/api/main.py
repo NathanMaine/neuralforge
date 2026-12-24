@@ -13,7 +13,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from forge import config
+from forge import __version__, config
 from forge.api.middleware.access import AccessMiddleware
 from forge.api.middleware.audit import AuditMiddleware
 from forge.api.routes import dashboard, events, graph, ingest, proxy, search
@@ -177,7 +177,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="NeuralForge",
-    version="1.0.0",
+    version=__version__,
     description="GPU-accelerated expert knowledge graph with layered RAG",
     lifespan=lifespan,
 )
@@ -231,7 +231,7 @@ async def health_check():
 
     return {
         "status": "degraded" if qdrant_status == "red" else "healthy",
-        "version": "1.0.0",
+        "version": __version__,
         "services": {
             "qdrant": qdrant_status,
             "graph": {

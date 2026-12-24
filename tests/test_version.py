@@ -1,0 +1,18 @@
+"""One version number, reported the same everywhere."""
+from pathlib import Path
+
+import pytest
+
+import forge
+from forge.mcp.server import handle_request
+
+
+@pytest.mark.asyncio
+async def test_mcp_reports_the_package_version():
+    resp = await handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    assert resp["result"]["serverInfo"]["version"] == forge.__version__
+
+
+def test_web_footer_names_the_package_version():
+    page = Path(__file__).resolve().parents[1] / "web" / "index.html"
+    assert f"NeuralForge v{forge.__version__} |" in page.read_text()
