@@ -18,6 +18,7 @@ from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from forge import config
+from forge.api.routes.search import rank_by_keywords
 from forge.core import nim_client
 from forge.core.errors import BackendUnavailable
 from forge.config import NIM_MODEL
@@ -157,10 +158,13 @@ async def chat_completions(
             if vec is None:
                 raise BackendUnavailable("embedding service")
             hits = await asyncio.to_thread(
-                qdrant_client.search_vectors, vec, limit=limit, expert=expert
+                qdrant_client.search_vectors, vec,
+                limit=limit * config.SEARCH_CANDIDATE_MULTIPLIER, expert=expert
             )
             # Retrieval filter: weak matches would only mislead the model.
-            return [h for h in hits if h.get("score", 0.0) >= config.RETRIEVAL_MIN_SCORE]
+            close = [h for h in hits if h.get("score", 0.0) >= config.RETRIEVAL_MIN_SCORE]
+            # Ranked as the search page ranks, so chat finds what search finds.
+            return rank_by_keywords(close, q)[:limit]
 
         ctx = await get_context(
             query=effective_query,

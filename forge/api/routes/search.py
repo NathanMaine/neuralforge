@@ -46,6 +46,22 @@ def _extract_keywords(query: str) -> list[str]:
     return keywords[:BM25_MAX_KEYWORDS]
 
 
+def rank_by_keywords(hits: list[dict], query: str) -> list[dict]:
+    """Order vector hits by similarity and keyword match together."""
+    keywords = _extract_keywords(query)
+    if not hits or not keywords:
+        return hits
+    try:
+        from rank_bm25 import BM25Okapi
+    except ImportError:
+        return hits
+    bm25 = BM25Okapi([hit.get("text", "").lower().split() for hit in hits])
+    for hit, score in zip(hits, bm25.get_scores(keywords)):
+        hit["bm25_score"] = float(score)
+        hit["combined_score"] = hit.get("score", 0.0) * 0.7 + float(score) * 0.3
+    return sorted(hits, key=lambda hit: hit["combined_score"], reverse=True)
+
+
 @router.get("/search")
 async def search(
     q: str = Query(..., min_length=1, description="Search query"),
@@ -102,26 +118,8 @@ async def search(
         keywords = _extract_keywords(q)
         bm25_results: list[dict] = []
         if keywords:
-            try:
-                from rank_bm25 import BM25Okapi
-            except ImportError:
-                BM25Okapi = None
-
-            if BM25Okapi is not None:
-                # Get raw search results for BM25 scoring
-                raw_results = await _search_fn(q, limit=limit * SEARCH_CANDIDATE_MULTIPLIER, expert=expert)
-                if raw_results:
-                    corpus = [r.get("text", "") for r in raw_results]
-                    tokenized = [doc.lower().split() for doc in corpus]
-                    bm25 = BM25Okapi(tokenized)
-                    scores = bm25.get_scores(keywords)
-                    for i, result in enumerate(raw_results):
-                        result["bm25_score"] = float(scores[i])
-                        result["combined_score"] = (
-                            result.get("score", 0.0) * 0.7 + float(scores[i]) * 0.3
-                        )
-                    raw_results.sort(key=lambda r: r.get("combined_score", 0), reverse=True)
-                    bm25_results = raw_results[:limit]
+            candidates = await _search_fn(q, limit=limit * SEARCH_CANDIDATE_MULTIPLIER, expert=expert)
+            bm25_results = rank_by_keywords(candidates, q)[:limit]
 
         # --- Raw search results (without BM25) ---
         raw_results = await _search_fn(q, limit=limit, expert=expert)
