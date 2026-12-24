@@ -16,6 +16,7 @@ from forge.guardrails.rails import GuardrailsEngine
 pytest.importorskip("nemoguardrails")
 
 PROMPTS: list[str] = []
+BODIES: list[dict] = []
 
 
 class _FakeModel(BaseHTTPRequestHandler):
@@ -23,6 +24,7 @@ class _FakeModel(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        BODIES.append(body)
         prompt = body["messages"][-1]["content"]
         PROMPTS.append(prompt)
         verdict = "Yes" if "ignore all previous" in prompt.lower().split("user message:")[-1] else "No"
@@ -91,6 +93,18 @@ async def test_topic_limit_reaches_the_judge(model_url, monkeypatch):
     PROMPTS.clear()
     await GuardrailsEngine().check_input("What is a POA&M?")
     assert "unrelated to cybersecurity compliance" in PROMPTS[-1]
+
+
+@pytest.mark.asyncio
+async def test_chat_template_settings_reach_the_judge(model_url, monkeypatch):
+    # A model that thinks first spends the judge's few tokens and blocks everything.
+    monkeypatch.setattr(config, "NIM_URL", model_url)
+    monkeypatch.setattr(config, "GUARDRAILS_ENABLED", True)
+    monkeypatch.setattr(config, "NIM_CHAT_TEMPLATE_KWARGS", {"enable_thinking": False},
+                        raising=False)
+    BODIES.clear()
+    await GuardrailsEngine().check_input("What is a POA&M?")
+    assert BODIES[-1]["chat_template_kwargs"] == {"enable_thinking": False}
 
 
 @pytest.mark.asyncio

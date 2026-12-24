@@ -1,11 +1,31 @@
 """Central configuration for NeuralForge."""
+import json
 import os
+
+
+def _json_object(name: str) -> dict:
+    """An optional setting holding a JSON object."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        value = None
+    if not isinstance(value, dict):
+        raise RuntimeError(
+            f'{name} must be a JSON object, for example {{"enable_thinking": false}}.')
+    return value
+
 
 # NIM (LLM via TensorRT-LLM)
 NIM_URL = os.environ.get("NIM_URL", "http://nim-llm:8000")
 NIM_MODEL = os.environ.get("NIM_MODEL", "meta/llama-3.1-8b-instruct")
 # Seconds to wait for the model to answer (or, when streaming, between chunks).
 NIM_TIMEOUT = float(os.environ.get("NIM_TIMEOUT", "120"))
+# Passed to the model's chat template with every request. A model that thinks
+# before answering needs {"enable_thinking": false}, or the guardrail blocks all.
+NIM_CHAT_TEMPLATE_KWARGS = _json_object("NIM_CHAT_TEMPLATE_KWARGS")
 
 # Triton (embedding + reranking)
 TRITON_URL = os.environ.get("TRITON_URL", "http://triton-embed:8000")

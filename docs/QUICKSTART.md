@@ -201,6 +201,7 @@ delete that stack's data.
 
 ### Every chat question returns 403
 - The input rail reads an unclear verdict as "block". Check `NIM_MODEL` follows a one-word instruction, or set `GUARDRAILS_ENABLED=false` while testing
+- If every question is blocked, the model may be thinking before it answers. Set `NIM_CHAT_TEMPLATE_KWARGS='{"enable_thinking": false}'` (the name of the switch depends on the model)
 
 ### Low VRAM
 - Reduce NIM shm_size in `docker-compose.yml`
@@ -212,7 +213,7 @@ delete that stack's data.
 
 ### A GPU too new for the default images
 - Set `RAPIDS_IMAGE` to a newer RAPIDS base image and run `docker compose build neuralforge`
-- If embeddings fail with `Target GPU ... is not supported` (seen on the DGX Spark), set
+- If the first embedding request is very slow (25 s on the DGX Spark), set
   `TRITON_IMAGE=nvcr.io/nvidia/tritonserver:25.10-py3` in `.env`, then
   `docker compose up -d triton-embed`
 - If Triton cannot load the embedding model on the GPU, run it on the CPU:

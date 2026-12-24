@@ -37,6 +37,27 @@ class TestNIMDefaults:
         assert cfg.NIM_MODEL == "nvidia/nemotron-70b"
 
 
+class TestChatTemplateSettings:
+    def test_empty_by_default(self, monkeypatch):
+        monkeypatch.delenv("NIM_CHAT_TEMPLATE_KWARGS", raising=False)
+        assert _reload_config().NIM_CHAT_TEMPLATE_KWARGS == {}
+
+    def test_a_json_object_is_read(self, monkeypatch):
+        cfg = _reload_config(
+            monkeypatch, {"NIM_CHAT_TEMPLATE_KWARGS": '{"enable_thinking": false}'})
+        assert cfg.NIM_CHAT_TEMPLATE_KWARGS == {"enable_thinking": False}
+        monkeypatch.delenv("NIM_CHAT_TEMPLATE_KWARGS")
+        _reload_config()
+
+    @pytest.mark.parametrize("value", ["enable_thinking=false", "[1]", "{'a': 1}"])
+    def test_anything_else_stops_startup(self, monkeypatch, value):
+        monkeypatch.setenv("NIM_CHAT_TEMPLATE_KWARGS", value)
+        with pytest.raises(RuntimeError, match="NIM_CHAT_TEMPLATE_KWARGS"):
+            _reload_config()
+        monkeypatch.delenv("NIM_CHAT_TEMPLATE_KWARGS")
+        _reload_config()
+
+
 def _start_with_model(monkeypatch, name):
     """Run startup with this NIM_MODEL, stopping it before it touches anything."""
     from forge.api import main

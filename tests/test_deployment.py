@@ -143,7 +143,7 @@ def test_compose_passes_the_pdf_limits_to_the_app():
 
 
 def test_the_triton_image_can_be_changed_for_newer_gpus():
-    # The 24.12 default has a TensorRT that does not support the DGX Spark's GPU.
+    # The 24.12 default is slow to start on GPUs newer than it, as on the DGX Spark.
     image = _compose()["services"]["triton-embed"]["image"]
 
     assert image == "${TRITON_IMAGE:-nvcr.io/nvidia/tritonserver:24.12-py3}"
@@ -157,3 +157,9 @@ def test_the_embedding_model_does_not_use_tensorrt():
 
     assert "tensorrt" not in body
     assert "kind: KIND_GPU" in body
+
+
+def test_compose_passes_the_chat_template_settings_to_the_app():
+    environment = _compose()["services"]["neuralforge"]["environment"]
+
+    assert environment["NIM_CHAT_TEMPLATE_KWARGS"] == "${NIM_CHAT_TEMPLATE_KWARGS:-}"

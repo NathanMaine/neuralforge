@@ -43,6 +43,7 @@ services:
       NEMO_GUARDRAILS_NO_USAGE_STATS: ${NEMO_GUARDRAILS_NO_USAGE_STATS:-1}
       GUARDRAILS_TOPIC: ${GUARDRAILS_TOPIC:-}
       NIM_TIMEOUT: ${NIM_TIMEOUT:-120}
+      NIM_CHAT_TEMPLATE_KWARGS: ${NIM_CHAT_TEMPLATE_KWARGS:-}
       RETRIEVAL_MIN_SCORE: ${RETRIEVAL_MIN_SCORE:-0.45}
       DISCOVERY_MIN_SIMILARITY: ${DISCOVERY_MIN_SIMILARITY:-0.65}
       DISCOVERY_INTERVAL_HOURS: ${DISCOVERY_INTERVAL_HOURS:-6}
@@ -99,7 +100,7 @@ services:
 
   # ── Triton Inference Server (Embedding + Reranking) ──────
   triton-embed:
-    # 24.12's TensorRT does not support the DGX Spark's GPU; 25.10's does.
+    # On the DGX Spark's GPU, 24.12 took 25 s to answer its first request and 25.10 1 s.
     image: ${TRITON_IMAGE:-nvcr.io/nvidia/tritonserver:24.12-py3}
     container_name: neuralforge-triton
     ports:

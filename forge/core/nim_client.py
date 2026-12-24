@@ -37,6 +37,8 @@ async def chat_completion(
         "temperature": temperature,
         "stream": stream,
     }
+    if config.NIM_CHAT_TEMPLATE_KWARGS:
+        payload["chat_template_kwargs"] = config.NIM_CHAT_TEMPLATE_KWARGS
     try:
         async with httpx.AsyncClient(timeout=_timeout()) as client:
             resp = await client.post(url, json=payload)
@@ -139,6 +141,8 @@ async def stream_completion(
         "temperature": temperature,
         "stream": True,
     }
+    if config.NIM_CHAT_TEMPLATE_KWARGS:
+        payload["chat_template_kwargs"] = config.NIM_CHAT_TEMPLATE_KWARGS
     try:
         async with httpx.AsyncClient(timeout=_timeout()) as client:
             async with client.stream("POST", url, json=payload) as resp:

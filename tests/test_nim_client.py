@@ -508,3 +508,37 @@ async def test_generation_waits_as_long_as_configured(monkeypatch):
     await nim_client.chat_completion([{"role": "user", "content": "hi"}])
 
     assert seen[0].read == 240.0 and seen[0].connect == 10.0
+
+
+# =========================================================================
+# Chat template settings
+# =========================================================================
+
+@pytest.mark.parametrize("settings", [{}, {"enable_thinking": False}])
+@pytest.mark.asyncio
+async def test_chat_template_settings_are_sent(monkeypatch, settings):
+    monkeypatch.setattr("forge.config.NIM_CHAT_TEMPLATE_KWARGS", settings, raising=False)
+    mock_client = AsyncMock()
+    mock_client.post.return_value = _mock_httpx_response(200, _nim_response("ok"))
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=False)
+
+    with patch("httpx.AsyncClient", return_value=mock_client):
+        await nim_client.chat_completion([{"role": "user", "content": "Hi"}])
+
+    payload = mock_client.post.call_args.kwargs["json"]
+    assert payload.get("chat_template_kwargs") == (settings or None)
+
+
+@pytest.mark.asyncio
+async def test_chat_template_settings_are_sent_when_streaming(monkeypatch):
+    monkeypatch.setattr("forge.config.NIM_CHAT_TEMPLATE_KWARGS",
+                        {"enable_thinking": False}, raising=False)
+    mock_client = TestStreamCompletion._make_stream_mocks(["data: [DONE]"])
+
+    with patch("httpx.AsyncClient", return_value=mock_client):
+        async for _ in nim_client.stream_completion([{"role": "user", "content": "Hi"}]):
+            pass
+
+    payload = mock_client.stream.call_args.kwargs["json"]
+    assert payload["chat_template_kwargs"] == {"enable_thinking": False}

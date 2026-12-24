@@ -67,6 +67,8 @@ class GuardrailsEngine:
             judge = rails_config.models[0]
             judge.model = config.NIM_MODEL
             judge.parameters = {"base_url": f"{config.NIM_URL}/v1", "api_key": "not-needed"}
+            if config.NIM_CHAT_TEMPLATE_KWARGS:  # sent with each request to the judge
+                judge.parameters["chat_template_kwargs"] = config.NIM_CHAT_TEMPLATE_KWARGS
             self._rails = LLMRails(rails_config)
             self._rails.register_action(actions.mask_pii, "mask_pii")
             self._rails.register_action(actions.find_unknown_experts, "find_unknown_experts")
