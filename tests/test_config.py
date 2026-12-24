@@ -251,11 +251,11 @@ class TestSearchConstants:
 
     def test_bm25_max_keywords(self):
         cfg = _reload_config()
-        assert cfg.BM25_MAX_KEYWORDS == 5
+        assert cfg.BM25_MAX_KEYWORDS == 32
 
     def test_bm25_min_keyword_len(self):
         cfg = _reload_config()
-        assert cfg.BM25_MIN_KEYWORD_LEN == 4
+        assert cfg.BM25_MIN_KEYWORD_LEN == 3
 
 
 class TestIngestionAndDiscovery:

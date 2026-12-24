@@ -84,8 +84,8 @@ PORT = int(os.environ.get("PORT", "8090"))
 # Search
 SEARCH_DEFAULT_LIMIT = 10
 SEARCH_CANDIDATE_MULTIPLIER = 3
-BM25_MAX_KEYWORDS = 5
-BM25_MIN_KEYWORD_LEN = 4
+BM25_MAX_KEYWORDS = 32  # a whole question; 5 dropped its later words
+BM25_MIN_KEYWORD_LEN = 3  # keeps CUI, MFA, SSP
 
 # Ingestion
 SCRAPE_REQUEST_DELAY = float(os.environ.get("SCRAPE_REQUEST_DELAY", "1.5"))

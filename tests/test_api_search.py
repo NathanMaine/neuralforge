@@ -180,6 +180,68 @@ class TestKeywordExtraction:
         assert all(len(k) >= 4 for k in keywords) or keywords == []
 
 
+def _hit(name, score, text):
+    return {"expert": name, "score": score, "text": text, "title": name,
+            "source": name, "chunk_index": 0}
+
+
+class TestKeywordRanking:
+    QUESTION = ("Under DFARS 252.204-7012, how long must a contractor preserve "
+                "images of affected systems?")
+
+    def test_every_meaningful_word_of_a_question_counts(self):
+        from forge.api.routes.search import _extract_keywords
+
+        keywords = _extract_keywords(self.QUESTION)
+
+        assert {"preserve", "images", "affected", "systems"} <= set(keywords)
+        assert "cui" in _extract_keywords("what is CUI")
+
+    def test_punctuation_does_not_hide_a_match(self):
+        from forge.api.routes.search import rank_by_keywords
+
+        hits = [_hit("other", 0.6, "Visitors are escorted."),
+                _hit("match", 0.5, "Keep the images, then report."),
+                _hit("third", 0.4, "Media is sanitized.")]
+
+        ranked = rank_by_keywords(hits, "images")
+
+        assert ranked[0]["expert"] == "match"
+
+    def test_a_big_keyword_score_does_not_outweigh_similarity(self):
+        # BM25 has no upper bound, so adding it to a similarity of at most 1
+        # let the words decide on their own.
+        from forge.api.routes.search import rank_by_keywords
+
+        hits = [_hit("closest", 0.9, "preserve the evidence for later review"),
+                _hit("visitors", 0.8, "visitors are escorted at all times"),
+                _hit("media", 0.7, "media is sanitized before reuse"),
+                _hit("wordy", 0.4, "images affected systems")]
+
+        ranked = rank_by_keywords(hits, "preserve images affected systems")
+
+        assert ranked[0]["expert"] == "closest"
+
+    def test_the_score_shown_follows_the_order(self):
+        from forge.api.routes.search import rank_by_keywords
+
+        hits = [_hit("a", 0.6, "Visitors are escorted."),
+                _hit("b", 0.5, "Preserve the images."),
+                _hit("c", 0.4, "Media is sanitized.")]
+
+        shown = [h["combined_score"] for h in rank_by_keywords(hits, "preserve images")]
+
+        assert shown == sorted(shown, reverse=True)
+        assert all(0 < value <= 1 for value in shown)
+
+    def test_passages_without_any_word_are_left_in_place(self):
+        from forge.api.routes.search import rank_by_keywords
+
+        hits = [_hit("a", 0.6, "....."), _hit("b", 0.5, "-----")]
+
+        assert rank_by_keywords(hits, "preserve images") == hits
+
+
 class TestSearchEmbeddingFailure:
     def test_search_with_embedding_failure_is_503(self, client):
         """A failed embedding is an outage, not an empty result."""
