@@ -101,12 +101,14 @@ flowchart TD
   subgraph store["Persistence"]
     qdrant[("Qdrant: passages")]
     parquet[("Parquet: graph")]
+    auditlog[("JSONL: audit log")]
   end
 
   ui --> gate
   sdk --> gate
   mcp --> gate
   gate --> routes
+  gate --> auditlog
   routes --> rails
   routes --> core
   routes --> graph_engine
@@ -118,6 +120,7 @@ flowchart TD
   core --> triton
   core --> blogs
   core --> qdrant
+  core --> graph_engine
   graph_engine --> parquet
 ```
 
@@ -161,7 +164,7 @@ sequenceDiagram
     end
   end
 
-  Note over C,M: Ask
+  Note over C,M: Ask (the X-NeuralForge-Bypass header skips rails and retrieval)
   C->>A: POST /v1/chat/completions
   A->>G: mask history, judge the last message
   alt message blocked
@@ -205,7 +208,7 @@ erDiagram
     string edge_type "expert_in, contradicts and others"
     float weight
     float confidence
-    string source "manual, auto-discovered or mined"
+    string source "manual or auto-discovered (mined only if a caller sets it)"
     list evidence
     string valid_from
     string valid_to "empty while it still holds"

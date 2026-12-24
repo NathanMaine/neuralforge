@@ -12,13 +12,16 @@ A request with the `X-NeuralForge-Bypass: true` header skips both the rails and 
 
 ```mermaid
 flowchart LR
-  message["Latest user message"] --> mask["Mask personal data"]
-  mask --> check{"Input check"}
+  request["Chat request"] --> bypass{"Bypass header?"}
+  bypass -- "yes" --> raw["Model: no rails, no retrieval"]
+  bypass -- "no" --> mask["Mask personal data in the history"]
+  mask --> check{"Check the latest user message"}
   check -- "blocked" --> blocked["403"]
   check -- "cannot run" --> unavailable["503"]
   check -- "allowed" --> retrieval["Retrieval"]
   retrieval --> model["Model"]
   model --> attribution["Attribution check"]
+  attribution -- "cannot run" --> unavailable
   attribution --> answer["Answer"]
 ```
 

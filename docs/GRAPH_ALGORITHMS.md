@@ -12,6 +12,15 @@ NeuralForge maintains a directed knowledge graph where:
 
 PageRank and community detection call cuGraph when it is installed and can use a GPU (checked once at startup), and networkx otherwise. BFS traversal, shortest path and the other graph lookups run in Python over the stored edges, on the CPU.
 
+```mermaid
+flowchart TD
+  start["API starts"] --> imports{"cudf and cugraph import?"}
+  imports -- "no" --> cpu["PageRank and communities on networkx"]
+  imports -- "yes" --> probe{"A two-node PageRank runs?"}
+  probe -- "no: warning in the log" --> cpu
+  probe -- "yes" --> gpu["PageRank and communities on cuGraph"]
+```
+
 On a DGX Spark, cuGraph's PageRank and community results matched networkx on an unweighted example graph (`scripts/gpu_check.py`).
 
 ---
@@ -44,14 +53,28 @@ curl "http://localhost:8090/api/graph/pagerank"
 
 ### Example Output
 
-```
-Expert Authority Rankings: "quantization"
+Recorded with `python3 scripts/demo/graph_examples.py`, which puts invented people into a temporary graph, on the `networkx` backend.
 
-  Rank   Expert                         Score        Edges
-  ----   ------                         -----        -----
-  1      Tim Dettmers                   0.042318     12
-  2      Elias Frantar                  0.031205     8
-  3      Song Han                       0.028901     7
+```bash
+curl -s "http://localhost:8090/api/graph/experts-for?topic=quantization" | jq '{topic, rankings: [.rankings[] | {expert_name, score, edge_count}]}'
+```
+
+```json
+{
+  "topic": "quantization",
+  "rankings": [
+    {
+      "expert_name": "Alex Rivera",
+      "score": 0.2551402851172666,
+      "edge_count": 2
+    },
+    {
+      "expert_name": "Jordan Taylor",
+      "score": 0.13212407000728138,
+      "edge_count": 1
+    }
+  ]
+}
 ```
 
 ### Implementation
@@ -87,24 +110,31 @@ curl "http://localhost:8090/api/graph/communities"
 
 ### Example Output
 
+From the same run. Community numbers and member order can change between runs, so the filter sorts them.
+
+```bash
+curl -s "http://localhost:8090/api/graph/communities" | jq '{num_communities, total_nodes, communities: ([.communities[] | [.[].name] | sort] | sort)}'
 ```
-Detected 4 communities (23 nodes total):
 
-  Community 0 (8 members):
-    - Geoffrey Hinton
-    - Yann LeCun
-    - Yoshua Bengio
-    - Ilya Sutskever
-
-  Community 1 (6 members):
-    - Tim Dettmers
-    - Elias Frantar
-    - Song Han
-
-  Community 2 (5 members):
-    - Andrej Karpathy
-    - Grant Sanderson
-    - Jeremy Howard
+```json
+{
+  "num_communities": 2,
+  "total_nodes": 8,
+  "communities": [
+    [
+      "4-bit quantization",
+      "Alex Rivera",
+      "Jordan Taylor",
+      "Sam Okafor",
+      "quantization"
+    ],
+    [
+      "Casey Morgan",
+      "Riley Chen",
+      "retrieval"
+    ]
+  ]
+}
 ```
 
 ### Implementation
@@ -211,17 +241,23 @@ curl "http://localhost:8090/api/graph/contradictions?topic=quantization"
 
 ### Example Output
 
+From the same run. The topic filter matches an endpoint's name, or the topic and summary that discovery records on an edge.
+
+```bash
+curl -s "http://localhost:8090/api/graph/contradictions?topic=quantization" | jq '{count, contradictions: [.contradictions[] | {explanation, edge_a: .edge_a.edge_type, edge_b: .edge_b.edge_type}]}'
 ```
-Found 2 contradictions on 'quantization':
 
-  1. Contradiction between contradicts and agrees_with
-     Edge A: Tim Dettmers --[contradicts]--> Song Han
-     Edge B: Elias Frantar --[agrees_with]--> Tim Dettmers
-     Confidence: 0.87
-
-  2. Explicit incompatible_with relationship
-     Edge A: Method A --[incompatible_with]--> Method B
-     Confidence: 0.92
+```json
+{
+  "count": 1,
+  "contradictions": [
+    {
+      "explanation": "Contradiction between contradicts and agrees_with",
+      "edge_a": "contradicts",
+      "edge_b": "agrees_with"
+    }
+  ]
+}
 ```
 
 ---
@@ -253,6 +289,19 @@ changes = engine.find_changes_since("2025-01-01", topic="LoRA")
 ### What It Does
 
 Every 6 hours (configurable), the discovery worker:
+
+```mermaid
+flowchart TD
+  timer["Every DISCOVERY_INTERVAL_HOURS (default 6)"] --> pairs["Sample up to 20 expert pairs that discovery has not linked"]
+  pairs --> closest["Find their closest two passages"]
+  closest --> similar{"Similarity at least 0.65?"}
+  similar -- "no" --> skip["Skip the pair"]
+  similar -- "yes" --> classify["Model server classifies the two passages"]
+  classify -- "no answer" --> failed["Count an error"]
+  classify -- "answer" --> accept{"agrees, disagrees or extends, confidence at least 0.6?"}
+  accept -- "no" --> skip
+  accept -- "yes" --> edge["Add an edge: agrees_with, contradicts or related_to"]
+```
 
 1. Takes a random sample of expert pairs that are not yet linked
 2. Compares a sample of up to 20 passages from the first expert with the second expert's passages, and keeps the closest pair

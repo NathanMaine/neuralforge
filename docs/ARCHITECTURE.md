@@ -19,19 +19,22 @@ Deep dive on system design, data flow, and component interactions.
 ```mermaid
 flowchart TD
   chat["Chat request"] --> rails_in["Input rails: mask personal data, judge the message"]
+  chat -. "X-NeuralForge-Bypass" .-> direct["Model server: no rails, no retrieval"]
   rails_in -- "blocked" --> refused["403"]
-  rails_in --> l0
+  rails_in -- "cannot run" --> unavailable["503"]
+  rails_in -- "allowed" --> l0
   subgraph layers["Layered context"]
     l0["Layer 0: identity and rules"]
     l1["Layer 1: graph lines, when the question text matches a node or topic"]
     l2["Layer 2: compressed passages from vector search"]
-    l3["Layer 3: uncompressed passages"]
+    l3["Layer 3: uncompressed passages, search only"]
     l0 --> l1 --> l2
+    l2 -.-> l3
   end
   l2 --> model["Model server generates the answer"]
-  search["GET /api/search"] -.-> l3
+  search["GET /api/search: returns the layers, calls no model"] -.-> l0
   model --> rails_out["Output rail: attribution check"]
-  rails_out --> answer["Answer with provenance"]
+  rails_out --> answer["Answer, with provenance when something was retrieved"]
 ```
 
 ---
@@ -44,6 +47,27 @@ FastAPI application with:
 - REST endpoints for ingestion, query, graph operations, and system status
 - Middleware for access control and audit logging
 - Async request handling for concurrent workloads
+
+Every request, refused ones included, is written to the audit log. The access check then decides as follows. Startup fails if `NEURALFORGE_BIND` publishes the port to the network without a key.
+
+```mermaid
+flowchart TD
+  request["Request"] --> health{"Path is /health?"}
+  health -- "yes" --> serve["Route handler"]
+  health -- "no" --> origin{"Browser write from another origin?"}
+  origin -- "yes" --> cross["403"]
+  origin -- "no" --> keyed{"NEURALFORGE_API_KEY set?"}
+  keyed -- "yes" --> match{"Request carries the key?"}
+  match -- "yes" --> serve
+  match -- "no" --> denied["401"]
+  keyed -- "no" --> host{"Host name allowed?"}
+  host -- "no" --> closed["403"]
+  host -- "yes" --> declared{"NEURALFORGE_BIND declared?"}
+  declared -- "yes" --> serve
+  declared -- "no" --> local{"Caller on this machine?"}
+  local -- "yes" --> serve
+  local -- "no" --> closed
+```
 
 ### Core Services (`forge/core/`)
 
@@ -160,7 +184,8 @@ flowchart TD
   rank --> budget["Compress; passages get about half of a 2000 token budget"]
   budget --> model["Model server answers"]
   model --> attribution["Attribution check and provenance"]
-  embed -. "retrieval fails" .-> bare["No context; report retrieval_error"]
+  embed -. "fails" .-> bare["No context; report retrieval_error"]
+  near -. "fails" .-> bare
   bare --> model
 ```
 
