@@ -295,3 +295,16 @@ class TestExtractExpertNames:
     def test_multi_word_name(self):
         names = _extract_expert_names("According to John Von Neumann this is valid")
         assert any("John" in n for n in names)
+
+
+class TestChatKeepsClauseNumbers:
+    """The input rail masks a question before it is searched for."""
+
+    @pytest.mark.asyncio
+    async def test_a_clause_number_in_a_question_survives(self):
+        from forge.guardrails.actions import mask_pii
+
+        question = "What does DFARS 252.204-7012 require? Call 555-204-7012."
+
+        assert await mask_pii(question) == (
+            "What does DFARS 252.204-7012 require? Call [REDACTED].")

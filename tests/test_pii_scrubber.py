@@ -240,3 +240,31 @@ class TestPiiPatterns:
         import re
         for name, pattern in PII_PATTERNS.items():
             assert isinstance(pattern, re.Pattern), f"{name} is not compiled"
+
+
+class TestStandardsDocumentsStayReadable:
+    """Clause and section numbers in compliance documents are not personal data."""
+
+    def test_dfars_clause_numbers_survive(self):
+        text = ("DFARS 252.204-7012, 252.204-7021 and 252.239-7010 apply. "
+                "Level 1 252.204-7020")
+
+        assert scrub_pii(text) == (text, {})
+
+    def test_phone_numbers_are_still_removed(self):
+        for number in ("(555) 204-7012", "555-204-7012", "555.204.7012",
+                       "252-204-7012", "252.204.7012", "+1 555 204 7012"):
+            scrubbed, counts = scrub_pii(f"Call {number} today")
+
+            assert number not in scrubbed and counts == {"phone": 1}, number
+
+    def test_section_numbers_and_object_identifiers_survive(self):
+        text = "See 4.2.2.1 and 3.1.2.4; the OID is 2.16.840.1.101.3.6.1."
+
+        assert scrub_pii(text) == (text, {})
+
+    def test_addresses_are_still_removed(self):
+        for address in ("10.0.4.93", "192.168.1.1", "172.16.0.5", "127.0.0.1"):
+            scrubbed, counts = scrub_pii(f"The host is {address}.")
+
+            assert address not in scrubbed and counts == {"ip_address": 1}, address
