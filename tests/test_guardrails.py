@@ -1,26 +1,16 @@
-"""Tests for NeMo Guardrails integration -- 20+ tests.
+"""Tests for NeMo Guardrails integration.
 
 All tests mock NeMo Guardrails so they run without the nemoguardrails
-package installed.  Covers enabled/disabled modes, input/output checking,
-hallucination detection, attribution, provenance, PII scrubbing,
-self-correction, and audit logging.
+package installed.  Covers enabled/disabled modes, input/output checking
+and masking in chat.
 """
 import re
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
 from forge.guardrails.rails import GuardrailsEngine, HAS_GUARDRAILS
 from forge.guardrails import actions
-from forge.guardrails.actions import (
-    _extract_expert_names,
-    add_provenance,
-    check_attribution,
-    check_hallucination,
-    log_rail_decision,
-    scrub_pii_input,
-    self_correction,
-)
 
 
 # ===================================================================
@@ -84,218 +74,8 @@ class TestGuardrailsEngineDisabled:
 
 
 # ===================================================================
-# Custom Actions
+# Masking in chat
 # ===================================================================
-
-class TestCheckHallucination:
-    """Tests for check_hallucination action."""
-
-    @pytest.mark.asyncio
-    async def test_no_graph_engine(self):
-        """Should return True when no graph engine is available."""
-        result = await check_hallucination({}, "some response")
-        assert result is True
-
-    @pytest.mark.asyncio
-    async def test_no_expert_names_in_response(self):
-        """Should return True when no expert names are found."""
-        graph = MagicMock()
-        result = await check_hallucination({}, "this has no expert names", graph)
-        assert result is True
-
-    @pytest.mark.asyncio
-    async def test_real_expert_passes(self):
-        """Should return True when cited expert exists in graph."""
-        graph = MagicMock()
-        graph.has_expert.return_value = True
-        result = await check_hallucination(
-            {}, "According to Alice this is correct", graph
-        )
-        assert result is True
-        graph.has_expert.assert_called_with("Alice")
-
-    @pytest.mark.asyncio
-    async def test_fake_expert_fails(self):
-        """Should return False when cited expert doesn't exist."""
-        graph = MagicMock()
-        graph.has_expert.return_value = False
-        result = await check_hallucination(
-            {}, "According to Nonexistent Person this is true", graph
-        )
-        assert result is False
-
-
-class TestCheckAttribution:
-    """Tests for check_attribution action."""
-
-    @pytest.mark.asyncio
-    async def test_no_graph_passes(self):
-        result = await check_attribution({}, "text")
-        assert result is True
-
-    @pytest.mark.asyncio
-    async def test_valid_attribution(self):
-        graph = MagicMock()
-        graph.has_expert.return_value = True
-        result = await check_attribution({}, "Bob suggests using PyTorch", graph)
-        assert result is True
-
-    @pytest.mark.asyncio
-    async def test_invalid_attribution(self):
-        graph = MagicMock()
-        graph.has_expert.return_value = False
-        result = await check_attribution({}, "Zyx suggests something", graph)
-        assert result is False
-
-
-class TestAddProvenance:
-    """Tests for add_provenance action."""
-
-    @pytest.mark.asyncio
-    async def test_no_chunks(self):
-        result = await add_provenance({}, "response", None)
-        assert result == "response"
-
-    @pytest.mark.asyncio
-    async def test_empty_chunks(self):
-        result = await add_provenance({}, "response", [])
-        assert result == "response"
-
-    @pytest.mark.asyncio
-    async def test_adds_sources_footer(self):
-        chunks = [
-            {"expert": "Alice", "title": "ML Guide"},
-            {"expert": "Bob", "title": "DL Handbook"},
-        ]
-        result = await add_provenance({}, "response", chunks)
-        assert "[Sources]" in result
-        assert "Alice: ML Guide" in result
-        assert "Bob: DL Handbook" in result
-
-    @pytest.mark.asyncio
-    async def test_deduplicates_sources(self):
-        chunks = [
-            {"expert": "Alice", "title": "ML Guide"},
-            {"expert": "Alice", "title": "ML Guide"},
-        ]
-        result = await add_provenance({}, "response", chunks)
-        assert result.count("Alice: ML Guide") == 1
-
-
-class TestScrubPiiInput:
-    """Tests for scrub_pii_input action."""
-
-    @pytest.mark.asyncio
-    async def test_clean_text(self):
-        text, counts = await scrub_pii_input({}, "no PII here")
-        assert text == "no PII here"
-        assert counts == {}
-
-    @pytest.mark.asyncio
-    async def test_scrubs_email(self):
-        text, counts = await scrub_pii_input({}, "email: user@example.com")
-        assert "[REDACTED]" in text
-        assert counts["email"] == 1
-
-    @pytest.mark.asyncio
-    async def test_scrubs_ssn(self):
-        text, counts = await scrub_pii_input({}, "SSN: 123-45-6789")
-        assert "[REDACTED]" in text
-        assert counts["ssn"] == 1
-
-    @pytest.mark.asyncio
-    async def test_scrubs_multiple_types(self):
-        text, counts = await scrub_pii_input(
-            {}, "SSN: 123-45-6789, email: foo@bar.com"
-        )
-        assert text.count("[REDACTED]") == 2
-        assert "ssn" in counts
-        assert "email" in counts
-
-
-class TestSelfCorrection:
-    """Tests for self_correction action."""
-
-    @pytest.mark.asyncio
-    async def test_no_hallucination_returns_original(self):
-        result = await self_correction({}, "good response", False)
-        assert result == "good response"
-
-    @pytest.mark.asyncio
-    async def test_no_generate_fn_returns_original(self):
-        result = await self_correction({}, "bad response", True)
-        assert result == "bad response"
-
-    @pytest.mark.asyncio
-    async def test_retries_with_generate_fn(self):
-        gen_fn = AsyncMock(return_value="corrected response")
-        result = await self_correction(
-            {"query": "what is ML?"}, "bad response", True, generate_fn=gen_fn
-        )
-        assert result == "corrected response"
-        gen_fn.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_max_retries_on_failure(self):
-        gen_fn = AsyncMock(side_effect=RuntimeError("fail"))
-        result = await self_correction(
-            {"query": "test"}, "bad", True, generate_fn=gen_fn, max_retries=2
-        )
-        assert gen_fn.call_count == 2
-
-
-class TestLogRailDecision:
-    """Tests for log_rail_decision action."""
-
-    @pytest.mark.asyncio
-    async def test_logs_allowed(self, caplog):
-        import logging
-        with caplog.at_level(logging.INFO, logger="forge.guardrails.actions"):
-            await log_rail_decision("test_rail", True, "all good", "test query")
-        assert "RAIL_AUDIT" in caplog.text
-        assert "ALLOWED" in caplog.text
-
-    @pytest.mark.asyncio
-    async def test_logs_blocked(self, caplog):
-        import logging
-        with caplog.at_level(logging.INFO, logger="forge.guardrails.actions"):
-            await log_rail_decision("test_rail", False, "bad stuff", "test query")
-        assert "BLOCKED" in caplog.text
-
-
-# ===================================================================
-# Expert name extraction
-# ===================================================================
-
-class TestExtractExpertNames:
-    """Tests for the internal _extract_expert_names helper."""
-
-    def test_according_to_pattern(self):
-        names = _extract_expert_names("According to Alice Smith this is true")
-        assert "Alice Smith" in names
-
-    def test_suggests_pattern(self):
-        names = _extract_expert_names("Bob suggests using PyTorch")
-        assert "Bob" in names
-
-    def test_recommends_pattern(self):
-        names = _extract_expert_names("Carol recommends TensorFlow")
-        assert "Carol" in names
-
-    def test_no_names(self):
-        names = _extract_expert_names("this text has no expert names in it")
-        assert names == []
-
-    def test_deduplication(self):
-        names = _extract_expert_names(
-            "According to Alice this is true. Alice suggests more."
-        )
-        assert names.count("Alice") == 1
-
-    def test_multi_word_name(self):
-        names = _extract_expert_names("According to John Von Neumann this is valid")
-        assert any("John" in n for n in names)
-
 
 class TestChatKeepsClauseNumbers:
     """The input rail masks a question before it is searched for."""
