@@ -97,7 +97,8 @@ services:
 
   # ── Triton Inference Server (Embedding + Reranking) ──────
   triton-embed:
-    image: nvcr.io/nvidia/tritonserver:24.12-py3
+    # 24.12's TensorRT does not support the DGX Spark's GPU; 25.10's does.
+    image: ${TRITON_IMAGE:-nvcr.io/nvidia/tritonserver:24.12-py3}
     container_name: neuralforge-triton
     ports:
       - "127.0.0.1:${TRITON_HTTP_PORT:-8001}:8000"   # HTTP

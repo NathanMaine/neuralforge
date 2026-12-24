@@ -212,6 +212,9 @@ delete that stack's data.
 
 ### A GPU too new for the default images
 - Set `RAPIDS_IMAGE` to a newer RAPIDS base image and run `docker compose build neuralforge`
+- If embeddings fail with `Target GPU ... is not supported` (seen on the DGX Spark), set
+  `TRITON_IMAGE=nvcr.io/nvidia/tritonserver:25.10-py3` in `.env`, then
+  `docker compose up -d triton-embed`
 - If Triton cannot load the embedding model on the GPU, run it on the CPU:
   `python scripts/download_model.py --cpu --repo triton/.local-models`, set
   `TRITON_MODEL_REPO=./triton/.local-models`, then `docker compose up -d triton-embed`
