@@ -75,8 +75,10 @@ def test_a_file_that_would_parse_for_minutes_is_refused(tmp_path, monkeypatch):
 
 @pytest.mark.skipif(sys.platform != "linux", reason="macOS does not enforce RLIMIT_AS")
 def test_the_reader_process_has_a_memory_limit(tmp_path, monkeypatch):
-    path = _slow_pdf(tmp_path / "large.pdf", objects=10_000)  # needs over 1 GB
-    monkeypatch.setattr("forge.config.PDF_MAX_MEMORY_MB", 600, raising=False)
+    # Without the limit this file reads for minutes and is refused on time. On
+    # Linux the reader starts near 110 MB of address space; the limit is 160.
+    path = _slow_pdf(tmp_path / "large.pdf")
+    monkeypatch.setattr("forge.config.PDF_MAX_MEMORY_MB", 160, raising=False)
 
     with pytest.raises(UnsupportedDocument, match="too complex"):
         load_pdf(path)
