@@ -80,7 +80,7 @@ Email addresses, US phone numbers, social security numbers, card numbers and IP 
 
 ## Chunking and embedding
 
-Text is split into chunks of about 500 characters with 50 characters of overlap. Each chunk is embedded as a 768-dimension vector with `nomic-embed-text-v1.5`, in batches.
+Text is split into chunks of about 500 characters with 50 characters of overlap (in a control catalog, the last chunk of a control can run to 649 so that no short remainder stands alone). Each chunk is embedded as a 768-dimension vector with `nomic-embed-text-v1.5`, in batches.
 
 Document uploads also start a new chunk at each control heading of a catalog: an all-capitals line such as `AC-11 DEVICE LOCK` with `Control:` or a withdrawal note under it. A short control is then kept in one piece.
 

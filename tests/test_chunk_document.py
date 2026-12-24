@@ -2,6 +2,7 @@
 import time
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -52,7 +53,7 @@ def test_every_word_of_a_long_control_is_kept_and_passages_overlap():
     passages = [p for p in chunk_document(text) if "word" in p]
 
     assert set(body.split()) <= set(" ".join(passages).split())
-    assert all(len(p) <= 500 for p in passages)
+    assert all(len(p) < 650 for p in passages)
     for first, second in zip(passages, passages[1:]):
         assert first[-30:] in second
 
@@ -161,3 +162,69 @@ def test_document_upload_keeps_a_control_together():
 
     passages = ingest.call_args.kwargs["chunks"]
     assert any(p.startswith("AC-11 DEVICE LOCK") for p in passages)
+
+
+_HEADING = "AC-2 ACCOUNT MANAGEMENT\nControl:\n"
+
+
+def test_no_two_passages_of_a_control_repeat_most_of_each_other():
+    for length in range(450, 1800, 1):
+        body = "".join(f"w{n:04d} " for n in range(length // 6 + 1))
+        control = (_HEADING + body)[:length].rstrip()
+
+        passages = [p for p in chunk_document(_BEFORE + "\n" + control) if "w0" in p]
+
+        assert sum(map(len, passages)) <= len(control) + 50 * (len(passages) - 1), length
+        assert all(150 <= len(p) < 650 for p in passages), length
+        assert control.endswith(passages[-1][-20:]), length
+
+
+def test_a_title_wrapped_over_two_lines_is_still_a_heading():
+    wrapped = ("AC-14 PERMITTED ACTIONS WITHOUT IDENTIFICATION OR \n"
+               "AUTHENTICATION \nControl:\n" + "Identify each action. " * 8)
+
+    passages = chunk_document(_BEFORE + "\n" + wrapped)
+
+    assert any(p.startswith("AC-14 PERMITTED ACTIONS WITHOUT") for p in passages)
+
+
+def test_the_line_before_a_heading_does_not_become_part_of_it():
+    listed = "AC-10 CONCURRENT SESSION CONTROL\n"
+
+    passages = chunk_document(_BEFORE + "\n" + listed + _AC11)
+
+    assert any(p.startswith("AC-11 DEVICE LOCK") for p in passages)
+
+
+def test_a_short_preamble_stays_with_the_first_control():
+    passages = chunk_document("ACME CATALOG\nA short note.\n\n" + _AC11)
+
+    assert len(passages) == 1
+
+
+def test_a_withdrawn_control_is_a_heading():
+    withdrawn = ("AC-13 SUPERVISION AND REVIEW\n[Withdrawn: Incorporated into AC-2.]\n"
+                 + "Related text follows here. " * 8)
+
+    passages = chunk_document(_BEFORE + "\n" + withdrawn)
+
+    assert any(p.startswith("AC-13 SUPERVISION") for p in passages)
+
+
+def test_blank_lines_may_separate_a_heading_from_its_control():
+    spaced = _AC11.replace("AC-11 DEVICE LOCK\n", "AC-11 DEVICE LOCK\n \n\n")
+
+    passages = chunk_document(_BEFORE + "\n" + spaced)
+
+    assert any(p.startswith("AC-11 DEVICE LOCK") for p in passages)
+
+
+@pytest.mark.parametrize("title, is_heading", [
+    ("Device Lock", False),
+    ("DEVICE LOCK " + "AND MORE " * 8, True),
+    ("DEVICE LOCK " + "AND MORE " * 12, False),
+])
+def test_only_a_short_all_capitals_line_is_a_heading(title, is_heading):
+    text = _BEFORE + "\n" + _AC11.replace("DEVICE LOCK", title)
+
+    assert (chunk_document(text) != chunk_text(text)) is is_heading

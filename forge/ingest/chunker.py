@@ -9,6 +9,8 @@ logger = logging.getLogger(__name__)
 # table rows and lines like "FY-24 BUDGET SUMMARY" look the same without it.
 _CONTROL_HEADING = re.compile(
     r"^[ \t]*[A-Z]{2}-\d{1,2}[ \t]+[A-Z][^\n]*"
+    # A long title wraps onto a second line, which is not itself a heading.
+    r"(?:\n(?![ \t]*[A-Z]{2}-\d)[ \t]*[A-Z][^\n]*)??"
     r"(?=\n(?:[ \t]*\n){0,2}[ \t]*(?:Control:|\[Withdrawn))",
     re.MULTILINE,
 )
@@ -77,8 +79,8 @@ def chunk_document(text: str) -> list[str]:
     """
     starts = [
         match.start() for match in _CONTROL_HEADING.finditer(text or "")
-        if len(line := match.group().strip()) <= _LONGEST_HEADING
-        and not any(c.islower() for c in line)
+        if all(len(line) <= _LONGEST_HEADING for line in match.group().strip().split("\n"))
+        and not any(c.islower() for c in match.group())
     ]
     if not starts:
         return chunk_text(text)
@@ -96,13 +98,12 @@ def chunk_document(text: str) -> list[str]:
     chunks: list[str] = []
     for start, end in zip(edges, edges[1:] + [len(text)]):
         section = text[start:end].strip()
-        # A last window holding only the overlap would repeat the one before.
-        for at in range(0, max(len(section) - overlap, 1), size - overlap):
-            # A short remainder is taken as a full last window, not a fragment:
-            # one passed for any question that named the document.
-            if at and len(section) - at < _SMALLEST_SECTION:
-                at = len(section) - size
-            chunk = section[at:at + size].strip()
-            if chunk:
-                chunks.append(chunk)
-    return chunks
+        # The last passage takes a short remainder with it. Alone it is a
+        # fragment that passes for any question naming the document, and a full
+        # window stepped back over it repeats most of the one before.
+        at = 0
+        while len(section) - at >= size + _SMALLEST_SECTION:
+            chunks.append(section[at:at + size].strip())
+            at += size - overlap
+        chunks.append(section[at:].strip())
+    return [chunk for chunk in chunks if chunk]

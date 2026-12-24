@@ -116,3 +116,17 @@ def test_document_numbers_in_a_file_name_are_not_mistaken_for_phone_numbers(name
 
 def test_a_blank_typed_title_falls_back_to_the_file_name():
     assert _upload("access_policy.txt", title="   ")["label"] == "access policy"
+
+
+@pytest.mark.parametrize("name, secret", [
+    ("W2_123-45-6789.txt", "123-45-6789"),
+    ("jane.doe@example.com_scan.txt", "jane"),
+    ("jane_doe@example.com_scan.txt", "jane"),
+    ("card_4111111111111111.txt", "4111111111111111"),
+    ("host_203.0.113.9.txt", "203.0.113.9"),
+])
+def test_personal_details_joined_by_underscores_are_masked_everywhere(name, secret):
+    sent = _upload(name)
+
+    for field in ("label", "title", "source"):
+        assert secret not in sent[field], field
