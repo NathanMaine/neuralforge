@@ -200,39 +200,47 @@ class TestKeywordRanking:
     def test_punctuation_does_not_hide_a_match(self):
         from forge.api.routes.search import rank_by_keywords
 
-        hits = [_hit("other", 0.6, "Visitors are escorted."),
-                _hit("match", 0.5, "Keep the images, then report."),
-                _hit("third", 0.4, "Media is sanitized.")]
+        hits = [_hit("nearest", 0.6, "Visitors are escorted."),
+                _hit("second", 0.5, "Media is sanitized."),
+                _hit("match", 0.4, "Keep the images, then report.")]
 
         ranked = rank_by_keywords(hits, "images")
 
-        assert ranked[0]["expert"] == "match"
+        assert [h["expert"] for h in ranked] == ["nearest", "match", "second"]
 
-    def test_a_big_keyword_score_does_not_outweigh_similarity(self):
-        # BM25 has no upper bound, so adding it to a similarity of at most 1
-        # let the words decide on their own.
+    def test_the_closest_passages_cannot_be_pushed_out_by_a_common_word(self):
+        # A question worded unlike its answer shares no word with it, while
+        # many weaker passages share a common one.
         from forge.api.routes.search import rank_by_keywords
 
-        hits = [_hit("closest", 0.9, "preserve the evidence for later review"),
-                _hit("visitors", 0.8, "visitors are escorted at all times"),
-                _hit("media", 0.7, "media is sanitized before reuse"),
-                _hit("wordy", 0.4, "images affected systems")]
+        answer = [_hit("answer", 0.92, "Screen locking engages after 15 minutes.")]
+        others = [_hit(f"other{i}", 0.6, "Users must sign the form.") for i in range(29)]
 
-        ranked = rank_by_keywords(hits, "preserve images affected systems")
+        ranked = rank_by_keywords(
+            answer + others, "How long until a workstation must secure itself?")
 
-        assert ranked[0]["expert"] == "closest"
+        assert ranked[0]["expert"] == "answer"
 
-    def test_the_score_shown_follows_the_order(self):
+    def test_the_five_nearest_and_the_best_word_match_reach_the_top_ten(self):
         from forge.api.routes.search import rank_by_keywords
 
-        hits = [_hit("a", 0.6, "Visitors are escorted."),
-                _hit("b", 0.5, "Preserve the images."),
-                _hit("c", 0.4, "Media is sanitized.")]
+        near = [_hit(f"near{i}", 0.9 - i / 100, "Users must sign the form.")
+                for i in range(29)]
+        far = [_hit("exact", 0.3, "Preserve images of affected systems.")]
 
-        shown = [h["combined_score"] for h in rank_by_keywords(hits, "preserve images")]
+        top = [h["expert"] for h in rank_by_keywords(
+            near + far, "must a contractor preserve images of affected systems")][:10]
 
-        assert shown == sorted(shown, reverse=True)
-        assert all(0 < value <= 1 for value in shown)
+        assert set(top) >= {"near0", "near1", "near2", "near3", "near4", "exact"}
+
+    def test_a_long_preamble_does_not_hide_the_question(self):
+        from forge.api.routes.search import _extract_keywords
+
+        preamble = " ".join(f"word{i}" for i in range(100)) + " form " * 300
+
+        keywords = _extract_keywords(preamble + " how long to preserve images?")
+
+        assert {"preserve", "images"} <= set(keywords)
 
     def test_passages_without_any_word_are_left_in_place(self):
         from forge.api.routes.search import rank_by_keywords

@@ -84,7 +84,7 @@ PORT = int(os.environ.get("PORT", "8090"))
 # Search
 SEARCH_DEFAULT_LIMIT = 10
 SEARCH_CANDIDATE_MULTIPLIER = 3
-BM25_MAX_KEYWORDS = 32  # a whole question; 5 dropped its later words
+BM25_MAX_KEYWORDS = 256  # distinct words; a whole question, preamble and all
 BM25_MIN_KEYWORD_LEN = 3  # keeps CUI, MFA, SSP
 
 # Ingestion

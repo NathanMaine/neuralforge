@@ -102,7 +102,7 @@ Triton exits at startup if a directory under `triton/models/` has no model. A re
 | Feature | How NeuralForge Uses It |
 |:---|:---|
 | Dynamic batching | Batches embedding requests (up to 64) for GPU efficiency |
-| ONNX Runtime CUDA provider | GPU inference for embeddings. TensorRT is left off: it builds an engine for every new input length |
+| ONNX Runtime CUDA provider | GPU inference for embeddings. TensorRT is left off: it builds an engine for every new input length. The embedding model runs on GPU 0 only and hands its memory back after each request |
 | Model versioning | Numbered version directories; restart Triton to load a changed model |
 | Health/metrics | Prometheus metrics on port 8003 |
 

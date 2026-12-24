@@ -129,7 +129,7 @@
         container.innerHTML = data.results.map(r => `
             <div class="result-item">
                 <span class="result-expert">${escapeHtml(r.expert || "unknown")}</span>
-                <span class="result-score">score: ${(r.combined_score || r.score || 0).toFixed(3)}</span>
+                <span class="result-score">similarity: ${(r.score || 0).toFixed(3)}</span>
                 <div class="result-text">${escapeHtml((r.text || "").substring(0, 300))}</div>
             </div>
         `).join("");

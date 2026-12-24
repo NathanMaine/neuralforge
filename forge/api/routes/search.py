@@ -17,9 +17,6 @@ from forge.core.errors import BackendUnavailable
 router = APIRouter(prefix="/api", tags=["search"])
 logger = logging.getLogger(__name__)
 
-# Damps the gap between neighbouring positions; 60 is the customary value.
-_FUSION_K = 60
-
 # Common English stop words to exclude from BM25 keywords
 _STOP_WORDS = {
     "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
@@ -46,15 +43,16 @@ def _extract_keywords(query: str) -> list[str]:
         w for w in words
         if len(w) >= BM25_MIN_KEYWORD_LEN and w not in _STOP_WORDS
     ]
-    return keywords[:BM25_MAX_KEYWORDS]
+    return list(dict.fromkeys(keywords))[:BM25_MAX_KEYWORDS]
 
 
 def rank_by_keywords(hits: list[dict], query: str) -> list[dict]:
-    """Order vector hits by similarity and keyword match together.
+    """Order vector hits so that closeness and keyword match each get places.
 
-    *hits* arrive closest first. The two orderings are combined by position
-    (reciprocal rank fusion), because a BM25 score has no upper bound and
-    cannot be added to a similarity.
+    *hits* arrive closest first. The result takes turns between that order and
+    the BM25 order of the passages holding a query word. A question worded
+    unlike its answer still gets its closest passages, and an exact term still
+    brings up its passage from far down.
     """
     keywords = _extract_keywords(query)
     if not hits or not keywords:
@@ -67,18 +65,16 @@ def rank_by_keywords(hits: list[dict], query: str) -> list[dict]:
     if not any(words):
         return hits
     scores = BM25Okapi(words).get_scores(keywords)
-    # Only a passage holding one of the words has a place in the word ordering.
+    for hit, score in zip(hits, scores):
+        hit["bm25_score"] = float(score)
     matching = [i for i, found in enumerate(words) if not set(keywords).isdisjoint(found)]
     matching.sort(key=lambda i: -scores[i])
-    word_rank = {i: rank for rank, i in enumerate(matching, 1)}
-    best = 2 / (_FUSION_K + 1)  # first in both orderings scores 1
-    for i, hit in enumerate(hits):
-        fused = 1 / (_FUSION_K + i + 1)
-        if i in word_rank:
-            fused += 1 / (_FUSION_K + word_rank[i])
-        hit["bm25_score"] = float(scores[i])
-        hit["combined_score"] = fused / best
-    return sorted(hits, key=lambda hit: hit["combined_score"], reverse=True)
+    order: dict[int, None] = {}  # keeps each passage's first place
+    for position in range(len(hits)):
+        order[position] = None
+        if position < len(matching):
+            order[matching[position]] = None
+    return [hits[i] for i in order]
 
 
 @router.get("/search")
