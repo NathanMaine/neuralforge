@@ -8,6 +8,7 @@ import logging
 import traceback
 from typing import Any, Optional
 
+from forge import __version__
 from forge.mcp.tools import TOOL_DISPATCH, TOOL_DEFINITIONS
 
 logger = logging.getLogger(__name__)
@@ -97,7 +98,7 @@ async def handle_request(request: dict) -> dict:
                 },
                 "serverInfo": {
                     "name": "neuralforge-mcp",
-                    "version": "1.0.0",
+                    "version": __version__,
                 },
             })
 
