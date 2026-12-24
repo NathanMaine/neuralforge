@@ -130,6 +130,8 @@ async def lifespan(app: FastAPI):
             "Move it to NIM_IMAGE and set NIM_MODEL to the model that image serves, "
             "for example meta/llama-3.1-8b-instruct."
         )
+    if config.MAX_FETCH_MB < 1:
+        raise RuntimeError("MAX_FETCH_MB must be at least 1.")
     if config.PDF_TIMEOUT_SECONDS < 1:
         raise RuntimeError("PDF_TIMEOUT_SECONDS must be at least 1.")
     if config.PDF_MAX_MEMORY_MB < 512:

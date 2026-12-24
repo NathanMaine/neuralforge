@@ -60,6 +60,8 @@ MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "100"))
 # A PDF is read in its own process, which is stopped past these limits.
 PDF_TIMEOUT_SECONDS = int(os.environ.get("PDF_TIMEOUT_SECONDS", "120"))
 PDF_MAX_MEMORY_MB = int(os.environ.get("PDF_MAX_MEMORY_MB", "4096"))
+# Largest web page, feed or sitemap the blog scraper reads, after unpacking.
+MAX_FETCH_MB = int(os.environ.get("MAX_FETCH_MB", "20"))
 
 # Data
 DATA_DIR = os.environ.get("DATA_DIR", "data")

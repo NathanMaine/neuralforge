@@ -37,7 +37,9 @@ curl -X POST http://localhost:8090/api/ingest/sources \
   -d '{"url": "https://timdettmers.com", "name": "Tim Dettmers", "creator": "Tim Dettmers"}'
 ```
 
-The list is kept in `forge/ingest/sources.json` inside the application directory, so rebuilding the container loses it.
+The list is kept in `data/sources.json` (under `DATA_DIR`). Docker Compose puts that directory on the `forge-data` volume, so the list survives rebuilding the container.
+
+A page, feed or sitemap larger than `MAX_FETCH_MB` (20 MB after unpacking) is skipped, with a warning in the log. So is one sent with `br`, `deflate` or stacked compression: only gzip is asked for. One sitemap discovery reads at most 500 sitemaps and keeps at most 50,000 addresses.
 
 ## Documents
 

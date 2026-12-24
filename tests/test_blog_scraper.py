@@ -83,6 +83,112 @@ class TestDiscoverSitemap:
         assert urls == []
 
 
+_BASE = "https://blog.example.com"
+
+
+def _site(monkeypatch, pages: dict) -> list:
+    """Serve *pages* in place of the network; return the addresses asked for."""
+    asked = []
+
+    def get(url, **_kwargs):
+        asked.append(url)
+        return MagicMock(ok=url in pages, text=pages.get(url, ""))
+
+    monkeypatch.setattr("forge.ingest.blog_scraper.safe_get", get)
+    return asked
+
+
+def test_one_discovery_reads_a_bounded_number_of_sitemaps(monkeypatch, caplog):
+    pages = {f"{_BASE}/sitemap.xml": "".join(
+        f"<loc>{_BASE}/sitemap-{n}.xml</loc>" for n in range(1000))}
+    pages.update({f"{_BASE}/sitemap-{n}.xml": f"<loc>{_BASE}/post-{n}</loc>"
+                  for n in range(1000)})
+    asked = _site(monkeypatch, pages)
+
+    urls = _discover_sitemap(_BASE)
+
+    assert len(asked) == 1 + 500  # robots.txt, then the sitemaps
+    assert f"{_BASE}/post-0" in urls
+    assert "limit" in caplog.text
+
+
+def test_sitemaps_named_in_robots_txt_count_toward_the_same_limit(monkeypatch):
+    robots = "".join(f"Sitemap: {_BASE}/s{n}.xml\n" for n in range(1000))
+    asked = _site(monkeypatch, {f"{_BASE}/robots.txt": robots})
+
+    _discover_sitemap(_BASE)
+
+    assert len(asked) == 1 + 500
+
+
+def test_years_of_monthly_sitemaps_are_all_read(monkeypatch):
+    pages = {f"{_BASE}/sitemap.xml": "".join(
+        f"<loc>{_BASE}/sitemap-{n}.xml</loc>" for n in range(120))}
+    pages.update({f"{_BASE}/sitemap-{n}.xml": f"<loc>{_BASE}/post-{n}</loc>"
+                  for n in range(120)})
+    _site(monkeypatch, pages)
+
+    assert len(_discover_sitemap(_BASE)) == 120
+
+
+def test_a_sitemap_named_twice_is_read_once(monkeypatch):
+    # /sitemap.xml often redirects to the index, and robots.txt names one too.
+    index = "".join(f"<loc>{_BASE}/sitemap-{n}.xml</loc>" for n in range(3))
+    pages = {f"{_BASE}/robots.txt": f"Sitemap: {_BASE}/sitemap-0.xml\n",
+             f"{_BASE}/sitemap.xml": index, f"{_BASE}/sitemap_index.xml": index}
+    pages.update({f"{_BASE}/sitemap-{n}.xml": f"<loc>{_BASE}/post-{n}</loc>"
+                  for n in range(3)})
+    asked = _site(monkeypatch, pages)
+
+    urls = _discover_sitemap(_BASE)
+
+    assert len(asked) == len(set(asked))
+    assert urls == [f"{_BASE}/post-{n}" for n in range(3)]
+
+
+def test_a_sitemap_index_named_twice_is_still_expanded(monkeypatch):
+    # First met inside an index, where it is not expanded, then in robots.txt.
+    _site(monkeypatch, {
+        f"{_BASE}/robots.txt": f"Sitemap: {_BASE}/blog/sitemap.xml\n",
+        f"{_BASE}/sitemap.xml": f"<loc>{_BASE}/blog/sitemap.xml</loc>",
+        f"{_BASE}/blog/sitemap.xml": f"<loc>{_BASE}/blog/sitemap-1.xml</loc>",
+        f"{_BASE}/blog/sitemap-1.xml": f"<loc>{_BASE}/post-1</loc>",
+    })
+
+    assert f"{_BASE}/post-1" in _discover_sitemap(_BASE)
+
+
+def test_an_address_too_long_for_a_sitemap_is_not_kept(monkeypatch):
+    # Otherwise the limits on how many addresses are kept do not bound memory.
+    longest = f"{_BASE}/".ljust(2047, "a")
+    too_long = longest + "a"
+    _site(monkeypatch, {
+        f"{_BASE}/sitemap.xml": f"<loc>{too_long}</loc><loc>{_BASE}/sitemap-1.xml</loc>",
+        f"{_BASE}/sitemap-1.xml": f"<loc>{too_long}</loc><loc>{longest}</loc>",
+    })
+
+    assert _discover_sitemap(_BASE) == [longest]
+
+
+def test_one_discovery_keeps_a_bounded_number_of_addresses(monkeypatch):
+    listed = "".join(f"<loc>{_BASE}/post-{n}</loc>" for n in range(60_000))
+    _site(monkeypatch, {f"{_BASE}/sitemap.xml": listed})
+
+    assert len(_discover_sitemap(_BASE)) == 50_000
+
+
+def test_only_the_first_500_kib_of_robots_txt_is_read(monkeypatch):
+    # RFC 9309 asks crawlers to read at least that much.
+    padding = "# padding\n" * 60_000
+    robots = f"Sitemap: {_BASE}/early.xml\n{padding}Sitemap: {_BASE}/late.xml\n"
+    asked = _site(monkeypatch, {f"{_BASE}/robots.txt": robots})
+
+    _discover_sitemap(_BASE)
+
+    assert f"{_BASE}/early.xml" in asked
+    assert f"{_BASE}/late.xml" not in asked
+
+
 # ---------------------------------------------------------------------------
 # Discovery -- RSS
 # ---------------------------------------------------------------------------

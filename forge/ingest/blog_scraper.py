@@ -28,6 +28,12 @@ _SOURCES_PATH = Path(DATA_DIR) / "sources.json"
 # Where sources were kept before; read until the first save under DATA_DIR.
 _OLD_SOURCES_PATH = Path(__file__).parent / "sources.json"
 
+# What one discovery reads, however many files a site names.
+_MAX_SITEMAPS = 500
+_MAX_URLS = 50_000  # the most one sitemap file may list
+_MAX_ADDRESS = 2048  # a sitemap address is shorter than this
+_MAX_ROBOTS_CHARS = 500 * 1024  # RFC 9309 asks crawlers to read at least this
+
 # ---- User-Agent for polite scraping ----
 _HEADERS = {
     "User-Agent": "NeuralForge/1.0 (Knowledge Graph Builder)",
@@ -107,6 +113,12 @@ def add_source(
 # ---------------------------------------------------------------------------
 
 
+def _listed(sitemap: str) -> list[str]:
+    """The addresses a sitemap lists, leaving out any too long to be real."""
+    found = (loc.strip() for loc in re.findall(r"<loc>([^<]*)</loc>", sitemap))
+    return [loc for loc in found if len(loc) < _MAX_ADDRESS]
+
+
 def _discover_sitemap(base_url: str) -> list[str]:
     """Discover article URLs from sitemap.xml.
 
@@ -132,7 +144,7 @@ def _discover_sitemap(base_url: str) -> list[str]:
             timeout=SCRAPE_REQUEST_TIMEOUT,
         )
         if resp.ok:
-            for line in resp.text.splitlines():
+            for line in resp.text[:_MAX_ROBOTS_CHARS].splitlines():
                 if line.lower().startswith("sitemap:"):
                     sitemap_url = line.split(":", 1)[1].strip()
                     if sitemap_url not in sitemap_candidates:
@@ -140,7 +152,16 @@ def _discover_sitemap(base_url: str) -> list[str]:
     except requests.RequestException:
         pass
 
+    asked: set[str] = set()
+    fetched, cut = 0, False
     for sitemap_url in sitemap_candidates:
+        if sitemap_url in asked:
+            continue
+        if fetched >= _MAX_SITEMAPS or len(urls) >= _MAX_URLS:
+            cut = True
+            break
+        fetched += 1
+        asked.add(sitemap_url)
         try:
             resp = safe_get(
                 sitemap_url,
@@ -150,10 +171,17 @@ def _discover_sitemap(base_url: str) -> list[str]:
             if not resp.ok:
                 continue
             # Extract <loc> entries
-            locs = [loc.strip() for loc in re.findall(r"<loc>([^<]*)</loc>", resp.text)]
+            locs = _listed(resp.text)
             for loc in locs:
                 # Sub-sitemaps: recurse one level
                 if "sitemap" in loc.lower() and loc.endswith(".xml"):
+                    if loc in asked:
+                        continue
+                    if fetched >= _MAX_SITEMAPS or len(urls) >= _MAX_URLS:
+                        cut = True
+                        continue
+                    fetched += 1
+                    asked.add(loc)
                     try:
                         sub_resp = safe_get(
                             loc,
@@ -161,10 +189,13 @@ def _discover_sitemap(base_url: str) -> list[str]:
                             timeout=SCRAPE_REQUEST_TIMEOUT,
                         )
                         if sub_resp.ok:
-                            sub_locs = [loc.strip() for loc in re.findall(
-                                r"<loc>([^<]*)</loc>", sub_resp.text
-                            )]
+                            sub_locs = _listed(sub_resp.text)
                             urls.extend(sub_locs)
+                            # An index is only expanded when read from the
+                            # top, so let robots.txt name it again.
+                            if any("sitemap" in s.lower() and s.endswith(".xml")
+                                   for s in sub_locs):
+                                asked.discard(loc)
                     except requests.RequestException:
                         pass
                 else:
@@ -172,7 +203,9 @@ def _discover_sitemap(base_url: str) -> list[str]:
         except requests.RequestException:
             continue
 
-    return urls
+    if cut or len(urls) > _MAX_URLS:
+        logger.warning("Stopped reading the sitemaps of %s at the limit", base_url)
+    return urls[:_MAX_URLS]
 
 
 def _discover_rss(base_url: str) -> list[str]:
