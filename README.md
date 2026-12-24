@@ -27,7 +27,7 @@
 
 ---
 
-> **Status: active development / reference architecture.** Ingestion, retrieval, chat, guardrails and expert discovery have been run end to end on a laptop with a CPU-only Triton and Ollama standing in for NIM ([setup](docs/SETUP_WITHOUT_GPU.md)). The GPU path (NIM, TensorRT, cuGraph) has **not** been run on hardware yet. See [Status and Known Limitations](#status-and-known-limitations).
+> **Status: active development / reference architecture.** Ingestion, retrieval, chat, guardrails and expert discovery have been run end to end on a laptop with a CPU-only Triton and Ollama standing in for NIM ([setup](docs/SETUP_WITHOUT_GPU.md)). Ingestion, retrieval, chat and guardrails have also been run on an NVIDIA DGX Spark, with Triton on the GPU, cuGraph installed, and a model server already on that machine standing in for NIM. The NIM container has **not** been run yet. See [Status and Known Limitations](#status-and-known-limitations).
 
 ## What Makes This Different
 
@@ -211,7 +211,7 @@ Ranks experts who are linked to matching concept nodes, weighted by PageRank. Th
 
 ## Graph Algorithms
 
-With RAPIDS cuGraph installed, PageRank and community detection run on the GPU; without it, on networkx. BFS traversal, shortest path and temporal filtering run in Python over the stored edges, on the CPU. The GPU path has not been run on hardware.
+With RAPIDS cuGraph installed, PageRank and community detection run on the GPU; without it, on networkx. BFS traversal, shortest path and temporal filtering run in Python over the stored edges, on the CPU. `scripts/gpu_check.py` compares the cuGraph results with networkx; they matched on a DGX Spark.
 
 | Algorithm | What It Does | Use Case |
 |:---|:---|:---|
@@ -245,7 +245,7 @@ No benchmark harness is included yet, and no measured results are published. Spe
 
 ## Status and Known Limitations
 
-- **GPU path unproven:** the NIM, TensorRT and cuGraph configuration and the RAPIDS-based image have not been run on GPU hardware. The TensorRT settings in `triton/models/embedding/config.pbtxt` in particular are untested.
+- **NIM container not yet run:** on a DGX Spark the RAPIDS-based image built, the embedding model ran on the GPU in Triton, and cuGraph's PageRank and community results matched networkx on an example graph. Chat used a model server already on that machine; `nim-llm` in the compose file has not been run.
 - **No reranking:** a reranker config is kept in `triton/reranker/` but nothing calls it.
 - **Topic rankings need links:** ingestion does not create concept nodes or expert-to-concept edges.
 - **Sources:** there is no YouTube, arXiv or media transcription ingestion.

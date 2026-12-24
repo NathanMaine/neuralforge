@@ -153,8 +153,8 @@ cuGraph runs graph algorithms directly on the GPU.
 | **Louvain** | Community detection -- find natural expert clusters |
 
 Graph traversal (BFS, "explore connections from any node") and shortest path do not use
-cuGraph: they walk the stored edges in Python, on the CPU. The cuGraph path has not been
-run on hardware.
+cuGraph: they walk the stored edges in Python, on the CPU. On a DGX Spark, cuGraph's PageRank
+and community results matched networkx on an unweighted example graph (`scripts/gpu_check.py`).
 
 ### Fallback
 
@@ -190,5 +190,6 @@ FROM nvcr.io/nvidia/rapidsai/base:24.12-cuda12.5-py3.12
 
 ### GPU Memory Management
 
-NIM, Triton and cuGraph share the GPU. Their memory use has not been measured here.
+NIM, Triton and cuGraph share the GPU. On a DGX Spark the embedding model in Triton used about
+0.9 to 1.5 GB of GPU memory while loading documents; NIM and cuGraph have not been measured.
 For GPUs with less VRAM, reduce NIM model size or run the embedding model on CPU.

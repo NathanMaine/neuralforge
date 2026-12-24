@@ -12,7 +12,7 @@ NeuralForge maintains a directed knowledge graph where:
 
 PageRank and community detection call cuGraph when it is installed, and networkx otherwise. BFS traversal, shortest path and the other graph lookups run in Python over the stored edges, on the CPU.
 
-The cuGraph path has not been run on hardware.
+On a DGX Spark, cuGraph's PageRank and community results matched networkx on an unweighted example graph (`scripts/gpu_check.py`).
 
 ---
 
