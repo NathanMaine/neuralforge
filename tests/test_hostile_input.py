@@ -192,17 +192,32 @@ def test_a_pdf_over_the_limit_is_refused_without_reading_every_page(tmp_path, mo
     # Pages can share one content stream, so a tiny file holds endless text.
     path = tmp_path / "shared.pdf"
     path.write_bytes(b"%PDF")
-    page = MagicMock()
-    page.get_text.return_value = "x" * (600 * 1024)
-    document = MagicMock(metadata={})
-    document.__iter__.return_value = iter([page] * 100)
+    page = MagicMock(annotations=None)
+    page.extract_text.return_value = "x" * (600 * 1024)
+    reader = MagicMock(is_encrypted=False, metadata=None, pages=[page] * 100)
     monkeypatch.setattr("forge.config.MAX_UPLOAD_MB", 1)
 
-    with patch("pymupdf.open", return_value=document):
+    with patch("pypdf.PdfReader", return_value=reader):
         with pytest.raises(document_loader.DocumentTooLarge):
             document_loader.load_document(str(path))
 
-    assert page.get_text.call_count <= 3
+    assert page.extract_text.call_count <= 3
+
+
+def test_pages_sharing_a_huge_annotation_list_do_not_run_for_ever(tmp_path):
+    path = tmp_path / "annotations.pdf"
+    path.write_bytes(b"%PDF")
+    link = MagicMock()
+    link.get_object.return_value = {"/Subtype": "/Link"}
+    page = MagicMock(annotations=[link] * 60_000)
+    page.extract_text.return_value = ""
+    reader = MagicMock(is_encrypted=False, metadata=None, pages=[page] * 1_000)
+
+    with patch("pypdf.PdfReader", return_value=reader):
+        with pytest.raises(document_loader.UnsupportedDocument, match="annotations"):
+            document_loader.load_document(str(path))
+
+    assert page.extract_text.call_count == 2
 
 
 def test_a_csv_of_blank_lines_is_not_held_in_memory_as_rows(tmp_path, monkeypatch):

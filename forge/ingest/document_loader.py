@@ -18,8 +18,21 @@ from forge import config
 
 logger = logging.getLogger(__name__)
 
-# PyMuPDF does not support multithreaded use, and uploads parse in threads.
+# Parsing a PDF can take hundreds of megabytes, so uploads take turns.
 _PDF_LOCK = threading.Lock()
+# pypdf's warnings quote objects out of the file, unescaped. Failures are
+# reported by this module instead.
+logging.getLogger("pypdf").setLevel(logging.CRITICAL)
+
+# Annotation flags for what is not shown on screen: Hidden and NoView.
+_NOT_SHOWN = 2 | 32
+# Pages can share one list of annotations, so a small file can ask for billions.
+_MAX_ANNOTATIONS = 100_000
+_INFO_KEYS = {
+    "title": "/Title", "author": "/Author", "subject": "/Subject",
+    "keywords": "/Keywords", "creator": "/Creator", "producer": "/Producer",
+    "creationDate": "/CreationDate", "modDate": "/ModDate",
+}
 
 
 class DocumentTooLarge(ValueError):
@@ -52,8 +65,45 @@ def _read_part(archive, name: str) -> str:
     return data.decode("utf-8")
 
 
+def _inherited(field, key: str):
+    """A form field entry, which a widget may take from a parent field."""
+    for _ in range(10):  # fields nest a few deep; a loop must not spin
+        if key in field:
+            return field[key]
+        if "/Parent" not in field:
+            break
+        field = field["/Parent"]
+    return None
+
+
+def _typed_text(annotation) -> list[str]:
+    """Text a reader sees that is not in the page content: form values, notes."""
+    if int(annotation.get("/F", 0)) & _NOT_SHOWN:
+        return []
+    kind = annotation.get("/Subtype")
+    if kind == "/FreeText" and "/Contents" in annotation:
+        value = annotation["/Contents"]
+    elif kind == "/Widget" and _inherited(annotation, "/FT") in ("/Tx", "/Ch"):
+        value = _inherited(annotation, "/V")
+    else:
+        return []
+    values = value if isinstance(value, list) else [value]
+    return [v.strip() for v in values if isinstance(v, str) and v.strip()]
+
+
+def _pdf_info(reader) -> dict[str, str]:
+    info = reader.metadata or {}
+    found = {name: info[key] for name, key in _INFO_KEYS.items() if key in info}
+    # These are sent back as JSON, which refuses half characters.
+    return {
+        name: value.encode("utf-8", errors="replace").decode("utf-8")
+        for name, value in found.items()
+        if isinstance(value, str) and value
+    }
+
+
 def load_pdf(filepath: str) -> dict:
-    """Extract text from a PDF using PyMuPDF.
+    """Extract text from a PDF using pypdf.
 
     Parameters
     ----------
@@ -70,46 +120,65 @@ def load_pdf(filepath: str) -> dict:
     FileNotFoundError
         If the file does not exist.
     ImportError
-        If PyMuPDF is not installed.
+        If pypdf is not installed.
+    UnsupportedDocument
+        If the file is damaged, needs a password or cannot be read safely.
     """
     _check_exists(filepath)
     try:
-        import pymupdf
+        import pypdf
     except ImportError:
-        raise ImportError("PyMuPDF is required to load PDFs: pip install pymupdf")
+        raise ImportError("pypdf is required to load PDFs: pip install 'pypdf[crypto]'")
 
+    pages: list[str] = []
+    limit, size, annotations = config.MAX_UPLOAD_MB * 1024 * 1024, 0, 0
     with _PDF_LOCK:
-        doc = pymupdf.open(filepath)
-        pages: list[str] = []
-        limit, size = config.MAX_UPLOAD_MB * 1024 * 1024, 0
-        # Pages iterate through __getitem__, which mypy does not recognize.
-        for page in doc:  # type: ignore[attr-defined]
-            text = page.get_text()
-            if text and text.strip():
-                pages.append(text.strip())
-                # Pages can share one content stream, so stop as soon as the
-                # text is too long instead of reading them all.
-                size += len(pages[-1])
-                if size > limit:
-                    doc.close()
-                    raise too_large()
-
-        full_text = "\n\n".join(pages)
-
-        # Try to get title from metadata
-        meta = doc.metadata or {}
-        title = meta.get("title", "") or Path(filepath).stem
-
-        doc.close()
+        try:
+            reader = pypdf.PdfReader(filepath)
+            # Many files are encrypted only to restrict printing or editing.
+            if reader.is_encrypted and not reader.decrypt(""):
+                raise UnsupportedDocument(
+                    "This PDF needs a password. Remove it and upload again."
+                )
+            for page in reader.pages:
+                parts = [page.extract_text().strip()]
+                references: list = page.annotations or []
+                annotations += len(references)
+                if annotations > _MAX_ANNOTATIONS:
+                    raise UnsupportedDocument(
+                        "This PDF has too many annotations to read safely."
+                    )
+                for reference in references:
+                    parts += _typed_text(reference.get_object())
+                text = "\n".join(part for part in parts if part)
+                if text:
+                    pages.append(text)
+                    # Pages can share one content stream, so stop as soon as
+                    # the text is too long instead of reading them all.
+                    size += len(text)
+                    if size > limit:
+                        raise too_large()
+            meta = _pdf_info(reader)
+        except (DocumentTooLarge, UnsupportedDocument):
+            raise
+        except pypdf.errors.LimitReachedError as exc:
+            raise UnsupportedDocument(
+                "This PDF is too complex to read safely."
+            ) from exc
+        except Exception as exc:  # a damaged file can fail anywhere in pypdf
+            logger.warning("Could not read a PDF: %s", type(exc).__name__)
+            raise UnsupportedDocument(
+                "Could not read this PDF. It may be damaged."
+            ) from exc
 
     return {
-        "text": full_text,
-        "title": title,
+        "text": "\n\n".join(pages),
+        "title": meta.get("title") or Path(filepath).stem,
         "metadata": {
             "format": "pdf",
             "pages": len(pages),
             "filepath": filepath,
-            **{k: v for k, v in meta.items() if v},
+            **meta,
         },
     }
 

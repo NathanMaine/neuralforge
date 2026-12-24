@@ -1,6 +1,5 @@
 """Gaps found by independent review of the remediation diff."""
 import asyncio
-import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -126,7 +125,7 @@ async def test_scheduled_scrape_reports_storage_failures():
 
 
 def test_pdfs_are_never_parsed_concurrently(tmp_path):
-    # PyMuPDF does not support multithreaded use.
+    # Parsing is memory hungry, so one file at a time.
     pdf = tmp_path / "a.pdf"
     pdf.write_bytes(b"%PDF")
     active, peak, guard = 0, 0, threading.Lock()
@@ -139,11 +138,9 @@ def test_pdfs_are_never_parsed_concurrently(tmp_path):
         time.sleep(0.05)
         with guard:
             active -= 1
-        document = MagicMock(metadata={})
-        document.__iter__.return_value = iter([])
-        return document
+        return MagicMock(is_encrypted=False, metadata=None, pages=[])
 
-    with patch.dict(sys.modules, {"pymupdf": SimpleNamespace(open=open_pdf)}):
+    with patch("pypdf.PdfReader", open_pdf):
         with ThreadPoolExecutor(4) as pool:
             list(pool.map(load_pdf, [str(pdf)] * 4))
     assert peak == 1

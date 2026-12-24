@@ -84,7 +84,7 @@ FastAPI application with:
 | Module | Responsibility |
 |:---|:---|
 | `blog_scraper.py` | Multi-strategy blog discovery (RSS, sitemap, link crawling) |
-| `document_loader.py` | PDF, DOCX, TXT, HTML, CSV loading via PyMuPDF |
+| `document_loader.py` | PDF, DOCX, TXT, HTML, CSV loading (PDF via pypdf) |
 | `chunker.py` | Semantic and fixed-size chunking with overlap |
 | `upserter.py` | Batch upsert to Qdrant with deduplication |
 | `pii_scrubber.py` | Regex + pattern-based PII removal before storage |

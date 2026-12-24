@@ -7,7 +7,7 @@ import os
 import sys
 import zipfile
 import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 from forge.ingest.document_loader import (
     load_document,
@@ -17,6 +17,7 @@ from forge.ingest.document_loader import (
     load_html,
     load_csv,
     LOADERS,
+    UnsupportedDocument,
 )
 
 
@@ -169,84 +170,136 @@ class TestLoadHtml:
 # ---------------------------------------------------------------------------
 
 
+def _pdf_object(value):
+    from pypdf import generic
+
+    if isinstance(value, dict):
+        return generic.DictionaryObject(
+            {generic.NameObject(k): _pdf_object(v) for k, v in value.items()})
+    if isinstance(value, list):
+        return generic.ArrayObject([_pdf_object(v) for v in value])
+    if isinstance(value, int):
+        return generic.NumberObject(value)
+    if value.startswith("/"):
+        return generic.NameObject(value)
+    return generic.TextStringObject(value)
+
+
+def _pdf(path, pages=("Body text",), title=None, annotations=(), password=None):
+    """Write a real PDF with one line of text on each page."""
+    import pypdf
+    from pypdf.generic import DecodedStreamObject
+
+    writer = pypdf.PdfWriter()
+    for line in pages:
+        page = writer.add_blank_page(width=612, height=792)
+        font = {"/Type": "/Font", "/Subtype": "/Type1", "/BaseFont": "/Helvetica"}
+        page[_pdf_object("/Resources")] = _pdf_object({"/Font": {"/F1": font}})
+        stream = DecodedStreamObject()
+        stream.set_data(f"BT /F1 12 Tf 72 720 Td ({line}) Tj ET".encode())
+        page.replace_contents(stream)
+    for annotation in annotations:
+        box = [72, 600, 400, 620]
+        writer.add_annotation(0, _pdf_object({"/Type": "/Annot", "/Rect": box, **annotation}))
+    if title:
+        writer.add_metadata({"/Title": title, "/Author": "Alice"})
+    if password is not None:
+        writer.encrypt(user_password=password, owner_password="owner", algorithm="AES-256")
+    writer.write(path)
+    return str(path)
+
+
+def _field(value, kind="/Tx", **entries):
+    return {"/Subtype": "/Widget", "/FT": kind, "/V": value, **entries}
+
+
 class TestLoadPdf:
     """Tests for load_pdf."""
 
-    def test_load_pdf_basic(self):
-        """PDF text is extracted via PyMuPDF."""
-        mock_page = MagicMock()
-        mock_page.get_text.return_value = "Page 1 content"
+    def test_pages_and_metadata_are_read(self, tmp_path):
+        path = _pdf(tmp_path / "real.pdf", ["Text on page 1", "Text on page 2"], title="Test PDF")
 
-        mock_doc = MagicMock()
-        mock_doc.__iter__ = lambda self: iter([mock_page])
-        mock_doc.metadata = {"title": "Test PDF", "author": "Alice"}
-        mock_doc.close = MagicMock()
-
-        with patch("pymupdf.open", return_value=mock_doc):
-            with patch("os.path.isfile", return_value=True):
-                result = load_pdf("/fake/test.pdf")
-
-        assert "Page 1 content" in result["text"]
-        assert result["title"] == "Test PDF"
-        assert result["metadata"]["format"] == "pdf"
-
-    def test_load_pdf_reads_a_real_file_without_the_old_module_name(self, tmp_path, monkeypatch):
-        """PyMuPDF has deprecated the `fitz` name and says it will remove it."""
-        pymupdf = pytest.importorskip("pymupdf")
-        path = tmp_path / "real.pdf"
-        document = pymupdf.open()
-        for number in (1, 2):
-            document.new_page().insert_text((72, 72), f"Text on page {number}")
-        document.save(path)
-        document.close()
-        monkeypatch.setitem(sys.modules, "fitz", None)  # makes `import fitz` fail
-
-        result = load_pdf(str(path))
+        result = load_pdf(path)
 
         assert result["text"] == "Text on page 1\n\nText on page 2"
+        assert result["title"] == "Test PDF"
+        assert result["metadata"]["format"] == "pdf"
         assert result["metadata"]["pages"] == 2
+        assert result["metadata"]["author"] == "Alice"
 
-    def test_load_pdf_no_title_in_metadata(self):
-        """PDF without title metadata uses filename stem."""
-        mock_page = MagicMock()
-        mock_page.get_text.return_value = "Content"
+    def test_pymupdf_is_not_needed(self, tmp_path, monkeypatch):
+        """PyMuPDF is AGPL or commercial, and this repository is Apache 2.0."""
+        monkeypatch.setitem(sys.modules, "pymupdf", None)  # makes the import fail
+        monkeypatch.setitem(sys.modules, "fitz", None)
 
-        mock_doc = MagicMock()
-        mock_doc.__iter__ = lambda self: iter([mock_page])
-        mock_doc.metadata = {}
-        mock_doc.close = MagicMock()
+        assert load_pdf(_pdf(tmp_path / "a.pdf"))["text"] == "Body text"
 
-        with patch("pymupdf.open", return_value=mock_doc):
-            with patch("os.path.isfile", return_value=True):
-                result = load_pdf("/fake/document.pdf")
-
-        assert result["title"] == "document"
+    def test_no_title_in_metadata_uses_the_file_name(self, tmp_path):
+        assert load_pdf(_pdf(tmp_path / "document.pdf"))["title"] == "document"
 
     def test_load_pdf_missing_file(self):
         """Missing PDF raises FileNotFoundError."""
         with pytest.raises(FileNotFoundError):
             load_pdf("/nonexistent/missing.pdf")
 
-    def test_load_pdf_multiple_pages(self):
-        """Multi-page PDF combines all page text."""
-        pages = []
-        for i in range(3):
-            p = MagicMock()
-            p.get_text.return_value = f"Page {i+1} content"
-            pages.append(p)
+    def test_filled_form_fields_and_typed_notes_are_read(self, tmp_path):
+        path = _pdf(tmp_path / "form.pdf", annotations=[
+            _field("FIELDVALUE"),
+            {"/Subtype": "/Widget", "/Parent": {"/FT": "/Tx", "/V": "INHERITED"}},
+            _field(["CHOICE-A", "CHOICE-B"], kind="/Ch"),
+            {"/Subtype": "/FreeText", "/Contents": "TYPEDNOTE"},
+        ])
 
-        mock_doc = MagicMock()
-        mock_doc.__iter__ = lambda self: iter(pages)
-        mock_doc.metadata = {"title": "Multi"}
-        mock_doc.close = MagicMock()
+        text = load_pdf(path)["text"]
 
-        with patch("pymupdf.open", return_value=mock_doc):
-            with patch("os.path.isfile", return_value=True):
-                result = load_pdf("/fake/multi.pdf")
+        for expected in ("Body text", "FIELDVALUE", "INHERITED",
+                         "CHOICE-A", "CHOICE-B", "TYPEDNOTE"):
+            assert expected in text
 
-        assert result["metadata"]["pages"] == 3
-        assert "Page 1 content" in result["text"]
-        assert "Page 3 content" in result["text"]
+    def test_what_a_reader_does_not_see_is_not_read(self, tmp_path):
+        path = _pdf(tmp_path / "hidden.pdf", annotations=[
+            _field("HIDDENVALUE", **{"/F": 2}),
+            _field("NOVIEWVALUE", **{"/F": 32}),
+            _field("/Yes", kind="/Btn"),
+            {"/Subtype": "/Text", "/Contents": "STICKYCOMMENT"},
+        ])
+
+        assert load_pdf(path)["text"] == "Body text"
+
+    def test_a_file_encrypted_without_a_password_is_read(self, tmp_path):
+        path = _pdf(tmp_path / "restricted.pdf", password="")
+
+        assert load_pdf(path)["text"] == "Body text"
+
+    def test_a_password_protected_file_is_refused(self, tmp_path):
+        path = _pdf(tmp_path / "secret.pdf", password="open sesame")
+
+        with pytest.raises(UnsupportedDocument, match="password"):
+            load_pdf(path)
+
+    def test_a_damaged_file_is_refused(self, tmp_path):
+        path = tmp_path / "broken.pdf"
+        path.write_bytes(b"%PDF-1.7 and then nothing useful")
+
+        with pytest.raises(UnsupportedDocument, match="Could not read"):
+            load_pdf(str(path))
+
+    def test_a_file_over_the_parser_limits_is_not_called_damaged(self, tmp_path):
+        from pypdf.errors import LimitReachedError
+
+        with patch("pypdf.PdfReader", side_effect=LimitReachedError("over")):
+            with pytest.raises(UnsupportedDocument, match="too complex"):
+                load_pdf(_pdf(tmp_path / "big.pdf"))
+
+    def test_the_pdf_library_cannot_put_file_content_in_the_log(self, tmp_path, caplog):
+        path = tmp_path / "offset.pdf"
+        _pdf(path)
+        data = path.read_bytes()
+        start = data.rindex(b"startxref") + len(b"startxref\n")
+        path.write_bytes(data[:start] + b"1\n%%EOF\n")  # pypdf warns about this
+
+        assert load_pdf(str(path))["text"] == "Body text"
+        assert not [r for r in caplog.records if r.name.startswith("pypdf")]
 
 
 # ---------------------------------------------------------------------------

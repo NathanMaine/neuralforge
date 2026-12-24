@@ -293,3 +293,11 @@ def test_a_huge_auto_capture_name_counts_toward_the_limit(client, monkeypatch, f
 
     assert response.status_code == 413
     stored.assert_not_called()
+
+
+def test_a_damaged_pdf_is_a_400_with_the_reason(client):
+    response = client.post("/api/ingest/documents",
+                           files={"file": ("broken.pdf", b"%PDF-1.7 nothing useful")})
+
+    assert response.status_code == 400
+    assert "Could not read this PDF" in response.json()["detail"]
