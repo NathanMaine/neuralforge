@@ -124,6 +124,9 @@ def test_a_blank_typed_title_falls_back_to_the_file_name():
     ("jane_doe@example.com_scan.txt", "jane"),
     ("card_4111111111111111.txt", "4111111111111111"),
     ("host_203.0.113.9.txt", "203.0.113.9"),
+    ("bob@acme.example_jane@example.org.txt", "jane"),
+    ("bob@acme.example_jane@example.org.txt", "bob"),
+    ("a@example.com_b@example.org_carol@example.net.txt", "carol"),
 ])
 def test_personal_details_joined_by_underscores_are_masked_everywhere(name, secret):
     sent = _upload(name)
