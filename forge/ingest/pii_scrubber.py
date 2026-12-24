@@ -16,7 +16,7 @@ PII_PATTERNS: dict[str, re.Pattern] = {
     # Repeated, so that addresses joined by "_" go together: after the first
     # one the lookbehind would not let the next one start.
     "email": re.compile(
-        r"(?<![A-Za-z0-9._%+-])(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}" + _END + r")+"
+        r"(?<![A-Za-z0-9._%+-])(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}" + _END + r")++"
     ),
     # DFARS clause numbers (252.204-7012) have the shape of a phone number.
     "phone": re.compile(

@@ -1,5 +1,7 @@
 """Comprehensive tests for forge.ingest.pii_scrubber — 25+ tests."""
 
+import tracemalloc
+
 import pytest
 
 from forge.ingest.pii_scrubber import scrub_pii, detect_pii, PII_PATTERNS
@@ -279,3 +281,18 @@ class TestStandardsDocumentsStayReadable:
 
         assert "10.0.4.93" not in scrubbed and "192.168.1.1" not in scrubbed
         assert counts == {"ip_address": 2}
+
+
+def test_a_long_chain_of_addresses_does_not_eat_memory():
+    """A repeat that could backtrack keeps state for every address in the chain."""
+    text = "a@example.co_" * 100_000
+    tracemalloc.start()
+    try:
+        scrubbed, counts = scrub_pii(text)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert counts["email"] == 1
+    assert "example" not in scrubbed
+    assert peak < 6 * len(text)
