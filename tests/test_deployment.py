@@ -147,3 +147,13 @@ def test_the_triton_image_can_be_changed_for_newer_gpus():
     image = _compose()["services"]["triton-embed"]["image"]
 
     assert image == "${TRITON_IMAGE:-nvcr.io/nvidia/tritonserver:24.12-py3}"
+
+
+def test_the_embedding_model_does_not_use_tensorrt():
+    # TensorRT builds an engine for every new input length, and the app's
+    # batches vary. On the DGX Spark each build held about 2 GB.
+    config = (_ROOT / "triton" / "models" / "embedding" / "config.pbtxt").read_text()
+    body = "\n".join(line for line in config.splitlines() if not line.startswith("#"))
+
+    assert "tensorrt" not in body
+    assert "kind: KIND_GPU" in body

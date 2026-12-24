@@ -50,21 +50,5 @@ dynamic_batching {
   max_queue_delay_microseconds: 100
 }
 
-# Optimization: TensorRT acceleration for supported ops
-optimization {
-  execution_accelerators {
-    gpu_execution_accelerator: [
-      {
-        name: "tensorrt"
-        parameters {
-          key: "precision_mode"
-          value: "FP16"
-        }
-        parameters {
-          key: "max_workspace_size_bytes"
-          value: "1073741824"
-        }
-      }
-    ]
-  }
-}
+# No TensorRT: it builds an engine for every new input length, and the
+# batches sent here vary. On the DGX Spark each build held about 2 GB.

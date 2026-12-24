@@ -88,7 +88,7 @@ def add_pooling(source: Path, target: Path) -> None:
 
 
 def cpu_config(config: str) -> str:
-    """Return the Triton config with the GPU placement and TensorRT removed."""
+    """Return the Triton config moved from the GPU to the CPU."""
     body = config.split("instance_group", 1)[0]
     batching = re.search(r"dynamic_batching \{.*?\n\}", config, re.S)
     return (
