@@ -175,14 +175,16 @@ async def upload_document(
         # Ingest
         # The file name, not a title from inside the file: those are often
         # generic ("PowerPoint Presentation") or leave the identifier out.
-        label = title or Path(file.filename or "").stem.replace("_", " ")
+        # Masked as written, before underscores become spaces: "800-171_2020"
+        # is not a phone number, but "800-171 2020" looks like one.
+        label = title.strip() or Path(file.filename or "").stem
         ingested = await ingest_chunks(
             chunks=chunks,
             creator=creator,
             title=doc_title,
             source=scrub_pii(file.filename or "upload")[0],
             source_type="document",
-            label=scrub_pii(label)[0],
+            label=scrub_pii(label)[0].replace("_", " "),
         )
         _require_stored(len(chunks), ingested)
 

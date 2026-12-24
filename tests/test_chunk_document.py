@@ -36,6 +36,49 @@ def test_nothing_is_lost_around_the_heading():
     assert set(text.split()) <= set(joined.split())
 
 
+def test_capitalised_lines_without_a_control_under_them_are_not_headings():
+    text = (
+        "FY-24 BUDGET SUMMARY\nFunds are planned for the coming year. \n"
+        "AC-2(6) DYNAMIC PRIVILEGE MANAGEMENT\nx x\n"
+    ) * 20
+
+    assert chunk_document(text) == chunk_text(text)
+
+
+def test_every_word_of_a_long_control_is_kept_and_passages_overlap():
+    body = " ".join(f"word{n:04d}" for n in range(400))
+    text = _BEFORE + "\nAC-2 ACCOUNT MANAGEMENT\nControl:\n" + body
+
+    passages = [p for p in chunk_document(text) if "word" in p]
+
+    assert set(body.split()) <= set(" ".join(passages).split())
+    assert all(len(p) <= 500 for p in passages)
+    for first, second in zip(passages, passages[1:]):
+        assert first[-30:] in second
+
+
+def test_a_long_control_does_not_end_in_a_fragment():
+    text = "AC-2 ACCOUNT MANAGEMENT\nControl:\n" + "Review each account. " * 23 + "Last."
+    assert 500 < len(text) < 600
+
+    passages = chunk_document(_BEFORE + "\n" + text)
+
+    assert all(len(p) >= 150 for p in passages)
+    assert passages[-1].endswith("Last.")
+
+
+def test_a_short_withdrawn_control_does_not_cut_the_next_one_in_half():
+    withdrawn = "AC-13 SUPERVISION\n[Withdrawn: Incorporated into AC-2.]\n"
+    following = ("AC-14 PERMITTED ACTIONS\nControl:\n"
+                 + "Identify user actions that need no sign in. " * 8 + "End of AC-14.")
+
+    passages = chunk_document(_BEFORE + "\n" + _AC11 + withdrawn + following)
+
+    control = [p for p in passages if p.startswith("AC-14 PERMITTED ACTIONS")]
+    assert len(control) == 1
+    assert control[0].endswith("End of AC-14.")
+
+
 def test_text_without_control_headings_is_cut_as_before():
     text = (
         "3.1.10 Session lock\nUse session lock with pattern hiding displays.\n"
@@ -69,7 +112,7 @@ def test_a_withdrawn_control_does_not_become_a_fragment_of_its_own():
 
 
 def test_a_section_just_under_one_passage_is_not_followed_by_its_own_tail():
-    section = "AC-14 PERMITTED ACTIONS\n" + "Identify each action. " * 21
+    section = "AC-14 PERMITTED ACTIONS\nControl:\n" + "Identify each action. " * 21
     assert 450 < len(section.strip()) <= 500
 
     passages = chunk_document(_AC11 + section)
@@ -84,16 +127,25 @@ def test_empty_text_gives_no_passages():
 
 def test_a_hostile_file_is_cut_quickly():
     text = (
-        "AC-1 " + "A" * 70 + " " * 200_000 + "x\n"
-        + " " * 200_000 + "\n"
-        + "AC-2 A A\n" * 100_000
-        + "AC-3 " + " " * 500_000 + "\n"
+        "AC-1 A" + " " * 200_000 + "x\n"
+        + "AC-2 A A\nControl:\n" * 100_000
+        + "AC-3 A A\n" + " \n" * 200_000
+        + "AC-4 " + " " * 500_000 + "\n"
     )
 
     began = time.perf_counter()
     chunk_document(text)
 
     assert time.perf_counter() - began < 5
+
+
+def test_a_long_line_of_spaces_does_not_stall_the_cut():
+    text = "AC-1 A" + " " * 10_000_000 + "x\n"
+
+    began = time.perf_counter()
+    chunk_document(text)
+
+    assert time.perf_counter() - began < 1.5
 
 
 def test_document_upload_keeps_a_control_together():

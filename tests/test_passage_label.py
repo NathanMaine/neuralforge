@@ -97,7 +97,22 @@ def test_title_found_inside_a_file_is_not_the_label():
     assert sent["title"] == "PowerPoint Presentation"
 
 
-def test_personal_details_are_removed_from_the_label():
-    label = _upload("notes from jane.doe@example.com.txt")["label"]
+@pytest.mark.parametrize("name", ["notes from jane.doe@example.com.txt",
+                                  "jane_doe@example.com.txt"])
+def test_personal_details_are_removed_from_the_label(name):
+    label = _upload(name)["label"]
 
     assert "example.com" not in label
+    assert "jane" not in label
+
+
+@pytest.mark.parametrize("name, label", [
+    ("NIST_SP_800-171_2020.txt", "NIST SP 800-171 2020"),
+    ("DFARS_252_204_7012.txt", "DFARS 252 204 7012"),
+])
+def test_document_numbers_in_a_file_name_are_not_mistaken_for_phone_numbers(name, label):
+    assert _upload(name)["label"] == label
+
+
+def test_a_blank_typed_title_falls_back_to_the_file_name():
+    assert _upload("access_policy.txt", title="   ")["label"] == "access policy"

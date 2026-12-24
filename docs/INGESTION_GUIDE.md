@@ -82,7 +82,7 @@ Email addresses, US phone numbers, social security numbers, card numbers and IP 
 
 Text is split into chunks of about 500 characters with 50 characters of overlap. Each chunk is embedded as a 768-dimension vector with `nomic-embed-text-v1.5`, in batches.
 
-Document uploads also start a new chunk at each control heading (a line such as `AC-11 DEVICE LOCK`), so a short control is kept in one piece.
+Document uploads also start a new chunk at each control heading of a catalog: an all-capitals line such as `AC-11 DEVICE LOCK` with `Control:` or a withdrawal note under it. A short control is then kept in one piece.
 
 The document's name (the title you give, otherwise the file name) is embedded with each of its chunks, so that a question naming the document can find a passage from the middle of it. The name is not added to the stored text.
 

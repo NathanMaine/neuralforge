@@ -4,13 +4,16 @@ import re
 
 logger = logging.getLogger(__name__)
 
-# A control heading on its own line in a catalog, such as "AC-11 DEVICE LOCK".
+# A control heading in a catalog: an all-capitals line such as "AC-11 DEVICE
+# LOCK" with "Control:" or a withdrawal note under it. The second half matters:
+# table rows and lines like "FY-24 BUDGET SUMMARY" look the same without it.
 _CONTROL_HEADING = re.compile(
-    r"^[ \t]*[A-Z]{2}-\d{1,2}(?:\(\d{1,2}\))?[ \t]+"
-    r"[A-Z][A-Z0-9 ,/&()'|.\u2019\u2014-]{2,70}[ \t]*$",
+    r"^[ \t]*[A-Z]{2}-\d{1,2}[ \t]+[A-Z][^\n]*"
+    r"(?=\n(?:[ \t]*\n){0,2}[ \t]*(?:Control:|\[Withdrawn))",
     re.MULTILINE,
 )
-_SMALLEST_SECTION = 150  # anything shorter stays with what follows it
+_LONGEST_HEADING = 100
+_SMALLEST_SECTION = 150  # anything shorter is not left to stand alone
 
 
 def chunk_text(
@@ -72,18 +75,22 @@ def chunk_document(text: str) -> list[str]:
     begin in the middle of a passage about the control before it. Text with no
     such heading is cut exactly as :func:`chunk_text` cuts it.
     """
-    edges = [0]
-    found = False
-    for match in _CONTROL_HEADING.finditer(text or ""):
-        line = match.group().rstrip()
-        # A contents entry or a wrapped list of references is not a heading.
-        if ".." in line or line.endswith((".", ",", ";", ":")):
-            continue
-        found = True
-        if len(text[edges[-1]:match.start()].strip()) >= _SMALLEST_SECTION:
-            edges.append(match.start())
-    if not found:
+    starts = [
+        match.start() for match in _CONTROL_HEADING.finditer(text or "")
+        if len(line := match.group().strip()) <= _LONGEST_HEADING
+        and not any(c.islower() for c in line)
+    ]
+    if not starts:
         return chunk_text(text)
+
+    # A control too short to stand alone stays with the one before it.
+    edges = sorted({0} | {
+        start for start, end in zip(starts, starts[1:] + [len(text)])
+        if len(text[start:end].strip()) >= _SMALLEST_SECTION
+    })
+    # So does a short preamble, with the first control.
+    if len(edges) > 1 and len(text[:edges[1]].strip()) < _SMALLEST_SECTION:
+        del edges[1]
 
     size, overlap = 500, 50
     chunks: list[str] = []
@@ -91,6 +98,10 @@ def chunk_document(text: str) -> list[str]:
         section = text[start:end].strip()
         # A last window holding only the overlap would repeat the one before.
         for at in range(0, max(len(section) - overlap, 1), size - overlap):
+            # A short remainder is taken as a full last window, not a fragment:
+            # one passed for any question that named the document.
+            if at and len(section) - at < _SMALLEST_SECTION:
+                at = len(section) - size
             chunk = section[at:at + size].strip()
             if chunk:
                 chunks.append(chunk)
