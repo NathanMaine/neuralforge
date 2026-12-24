@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 # These are stored with every chunk, and a title can come from inside a file.
 MAX_NAME_CHARS = 300
 MAX_SOURCE_CHARS = 2000  # room for a long URL
+MAX_LABEL_CHARS = 100  # embedded with every passage, so it must stay short
 
 
 def _encodable(value: str) -> str:
@@ -30,6 +31,7 @@ async def ingest_chunks(
     title: str,
     source: str,
     source_type: str = "document",
+    label: str = "",
 ) -> int:
     """Batch embed chunks via Triton and upsert to Qdrant.
 
@@ -45,6 +47,10 @@ async def ingest_chunks(
         Source URL or file path.
     source_type:
         Type of source (default ``"document"``).
+    label:
+        Name of the document, embedded ahead of each chunk so that a question
+        naming the document can find a passage from the middle of it. It is
+        not stored: stored text and point ids are the same with or without it.
 
     Returns
     -------
@@ -59,7 +65,10 @@ async def ingest_chunks(
     source = _encodable(source[:MAX_SOURCE_CHARS])
 
     # Batch embed all chunks
-    vecs = await embeddings.get_embeddings_batch(chunks)
+    label = _encodable(" ".join(label.split())[:MAX_LABEL_CHARS])
+    vecs = await embeddings.get_embeddings_batch(
+        [f"{label}\n{chunk}" for chunk in chunks] if label else chunks
+    )
 
     # Build points, skipping any with failed embeddings
     points: list[dict] = []

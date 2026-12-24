@@ -82,6 +82,12 @@ Email addresses, US phone numbers, social security numbers, card numbers and IP 
 
 Text is split into chunks of about 500 characters with 50 characters of overlap. Each chunk is embedded as a 768-dimension vector with `nomic-embed-text-v1.5`, in batches.
 
+Document uploads also start a new chunk at each control heading (a line such as `AC-11 DEVICE LOCK`), so a short control is kept in one piece.
+
+The document's name (the title you give, otherwise the file name) is embedded with each of its chunks, so that a question naming the document can find a passage from the middle of it. The name is not added to the stored text.
+
+Documents uploaded before this behavior keep their old vectors until uploaded again, which updates them in place. A catalog with control headings is now cut differently, so uploading it into the same collection adds new chunks beside the old ones. Load such a catalog into a new collection.
+
 ## What happens in the graph
 
 Ingestion adds the creator as an expert node. It does not create concept nodes or link experts to topics. The discovery job, every 6 hours by default, compares pairs of experts and records where they agree, disagree or extend one another.

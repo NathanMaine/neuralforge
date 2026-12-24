@@ -85,7 +85,7 @@ FastAPI application with:
 |:---|:---|
 | `blog_scraper.py` | Multi-strategy blog discovery (RSS, sitemap, link crawling) |
 | `document_loader.py` | PDF, DOCX, TXT, HTML, CSV loading (PDF via pypdf) |
-| `chunker.py` | Semantic and fixed-size chunking with overlap |
+| `chunker.py` | Fixed-size chunking with overlap; uploaded documents also restart at control headings |
 | `upserter.py` | Batch upsert to Qdrant with deduplication |
 | `pii_scrubber.py` | Regex + pattern-based PII removal before storage |
 | `conversation_miner.py` | Claude/ChatGPT/Slack export parsing into chunks |

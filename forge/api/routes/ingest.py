@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from forge import config
 from forge.ingest.blog_scraper import add_source, load_sources, scrape_blog
-from forge.ingest.chunker import chunk_text
+from forge.ingest.chunker import chunk_document, chunk_text
 from forge.ingest.conversation_miner import mine_conversation
 from forge.ingest.document_loader import (
     LOADERS, DocumentTooLarge, ReaderUnavailable, UnsupportedDocument, load_document, too_large,
@@ -168,17 +168,21 @@ async def upload_document(
         scrubbed_text, pii_counts = scrub_pii(doc_text)
 
         # Chunk
-        chunks = chunk_text(scrubbed_text)
+        chunks = chunk_document(scrubbed_text)
         if not chunks:
             raise HTTPException(status_code=400, detail="Document produced no chunks")
 
         # Ingest
+        # The file name, not a title from inside the file: those are often
+        # generic ("PowerPoint Presentation") or leave the identifier out.
+        label = title or Path(file.filename or "").stem.replace("_", " ")
         ingested = await ingest_chunks(
             chunks=chunks,
             creator=creator,
             title=doc_title,
             source=scrub_pii(file.filename or "upload")[0],
             source_type="document",
+            label=scrub_pii(label)[0],
         )
         _require_stored(len(chunks), ingested)
 
