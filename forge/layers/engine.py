@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from forge.layers.compressor import compress
 from forge.core.errors import BackendUnavailable
-from forge.layers.ranker import allocate_budget, estimate_tokens, truncate_to_budget
+from forge.layers.ranker import allocate_budget, estimate_tokens, outdated, truncate_to_budget
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +41,13 @@ _WITHDRAWN_NOTE = (
     "Passages with the status WITHDRAWN DOCUMENT are from publications their publisher has "
     "withdrawn. Prefer the other passages. Use a marked one only where no other "
     "passage answers or a current rule requires that edition, and say it is withdrawn."
+)
+
+# Added when any passage is from a withdrawn edition that the question is about.
+_REQUIRED_NOTE = (
+    "Passages with the status REQUIRED FOR CMMC LEVEL 2 are from a document that opens with "
+    "NIST's withdrawal notice for SP 800-171 Rev. 2. 32 CFR 170 still assesses CMMC Level 2 "
+    "against that edition, so treat them as current for Level 2."
 )
 
 # The start of a tag that marks retrieved text, or of a control token such as
@@ -201,9 +208,7 @@ async def get_context(
                         # One at a time: a passage cut inside a code block
                         # must not pair with the next one's fence.
                         chunk_texts = [compress(t, level=1) for t in chunk_texts]
-                    if any(c.get("withdrawn") for c in chunks):
-                        ctx.layer_0 += f"\n\n{_WITHDRAWN_NOTE}"
-                        layer2_budget -= estimate_tokens(_WITHDRAWN_NOTE)
+                    layer2_budget -= _explain_statuses(ctx, chunks)
 
                     ctx.layer_2, ctx.passages = _fit(chunks, chunk_texts, layer2_budget)
                     layers_used.append(2)
@@ -223,10 +228,7 @@ async def get_context(
                 deep_chunks = await deep_search_fn(query, limit=5, expert=expert_filter)
                 if deep_chunks:
                     chunk_texts = _format_chunks(deep_chunks)
-                    marked = any(c.get("withdrawn") for c in deep_chunks)
-                    if marked and _WITHDRAWN_NOTE not in ctx.layer_0:
-                        ctx.layer_0 += f"\n\n{_WITHDRAWN_NOTE}"
-                        layer3_budget -= estimate_tokens(_WITHDRAWN_NOTE)
+                    layer3_budget -= _explain_statuses(ctx, deep_chunks)
                     ctx.layer_3, deep = _fit(deep_chunks, chunk_texts, layer3_budget)
                     ctx.passages += deep
                     layers_used.append(3)
@@ -311,6 +313,18 @@ def _get_expert_rankings(
         return []
 
 
+def _explain_statuses(ctx: LayeredContext, chunks: list[dict]) -> int:
+    """Tell the model what the statuses of *chunks* mean, once each; the tokens that took."""
+    before = estimate_tokens(ctx.layer_0)
+    for note, needed in (
+        (_WITHDRAWN_NOTE, any(outdated(chunk) for chunk in chunks)),
+        (_REQUIRED_NOTE, any(chunk.get("required_for") for chunk in chunks)),
+    ):
+        if needed and note not in ctx.layer_0:
+            ctx.layer_0 += f"\n\n{note}"
+    return estimate_tokens(ctx.layer_0) - before
+
+
 def _defused(text: str) -> str:
     """*text* with any marker tags defused. A NUL could hide one: compress() drops it."""
     return _MARKER.sub("&lt;", text.replace("\x00", ""))
@@ -333,8 +347,10 @@ def _format_chunks(chunks: list[dict]) -> list[str]:
         tag = f'<passage source="{_attribute(chunk.get("expert") or "unknown")}"'
         if chunk.get("title"):
             tag += f' title="{_attribute(chunk["title"])}"'
-        if chunk.get("withdrawn"):
+        if outdated(chunk):
             tag += ' status="WITHDRAWN DOCUMENT"'
+        elif chunk.get("required_for"):
+            tag += f' status="REQUIRED FOR {_attribute(chunk["required_for"]).upper()}"'
         formatted.append(f"{tag}>\n{_quoted(chunk.get('text', ''))}\n{_PASSAGE_END}")
 
     return formatted
@@ -354,6 +370,8 @@ def _fit(chunks: list[dict], blocks: list[str], budget: int) -> tuple[str, list[
             text = text[:start].rstrip()  # drop a tag whose passage did not fit
             break
         used.append({key: chunk.get(key) for key in _PASSAGE_KEYS})
+        if chunk.get("required_for"):
+            used[-1]["required_for"] = chunk["required_for"]
         start += len(block) + 2
     if used and not text.endswith(_PASSAGE_END):
         text += f"\n{_PASSAGE_END}"

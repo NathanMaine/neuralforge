@@ -134,6 +134,9 @@ class _Library:
     def post(self, path, json=None, **kwargs):
         points = self.points
         for wanted in json.get("filter", {}).get("must", []):
+            if "should" in wanted:  # a lookup by number, and these passages hold none
+                points = []
+                continue
             points = [p for p in points
                       if p["payload"].get(wanted["key"]) == wanted["match"]["value"]]
         barred = json.get("filter", {}).get("must_not", [])
@@ -282,3 +285,107 @@ class TestContextLabel:
     async def test_current_passages_are_sent_without_any_label(self):
         new = {"expert": "NIST", "text": "Purge it.", "score": 0.5, "withdrawn": False}
         assert "WITHDRAWN" not in (await self._context(new)).as_text()
+
+
+REV_2_NOTICE = NOTICE + (
+    "Withdrawn Publication\nSeries/Number NIST SP 800-171r2\nTitle Protecting CUI\n"
+    "Superseding Publication(s)\nSeries/Number NIST SP 800-171r3\n"
+)
+
+
+class TestStillRequiredForLevel2:
+    """32 CFR 170.14(c)(3) assesses CMMC Level 2 against SP 800-171 Rev. 2, which NIST withdrew."""
+
+    @staticmethod
+    def _stored(text, **form):
+        app = FastAPI()
+        app.include_router(ingest_router)
+        points = []
+        with patch("forge.core.embeddings.get_embeddings_batch", new_callable=AsyncMock,
+                   side_effect=lambda texts: [[0.1] * 4 for _ in texts]), \
+             patch("forge.core.qdrant_client.stored_ids", return_value=set()), \
+             patch("forge.core.qdrant_client.upsert_points",
+                   side_effect=lambda new: points.extend(new) or len(new)):
+            TestClient(app).post(
+                "/api/ingest/documents", data=form,
+                files={"file": ("doc.txt", text.encode(), "text/plain")})
+        return points[0]["payload"]
+
+    def test_revision_2_is_stored_as_withdrawn_and_still_required(self):
+        payload = self._stored(REV_2_NOTICE)
+        assert (payload["withdrawn"], payload["required_for"]) == (True, "CMMC Level 2")
+
+    @pytest.mark.parametrize("text", [
+        NOTICE + "Withdrawn Publication Series/Number NIST SP 800-88r1",
+        # Revision 1 names Revision 2 as the one that replaced it.
+        REV_2_NOTICE.replace("171r3", "171x").replace("171r2", "171r1").replace("171x", "171r2"),
+        "SP 800-171 Revision 2 is what Level 2 is assessed against.",
+    ])
+    def test_other_documents_are_not(self, text):
+        assert "required_for" not in self._stored(text)
+
+    def test_the_uploaders_word_that_it_is_current_stands(self):
+        payload = self._stored(REV_2_NOTICE, withdrawn="false")
+        assert "withdrawn" not in payload and "required_for" not in payload
+
+    @pytest.fixture
+    def rev_2(self, library):
+        for point in library.points:
+            if point["payload"].get("withdrawn"):
+                point["payload"]["required_for"] = "CMMC Level 2"
+        return library
+
+    @staticmethod
+    def _sent(client, question):
+        reply = {"choices": [{"message": {"role": "assistant", "content": "ok"}}]}
+        with patch("forge.core.nim_client.chat_completion", new_callable=AsyncMock,
+                   return_value=reply) as model:
+            answer = client.post("/v1/chat/completions", json={"messages": [
+                {"role": "user", "content": question}]}).json()
+        return "\n".join(m["content"] for m in model.call_args.args[0]), answer
+
+    @pytest.mark.parametrize("question", [
+        "How do we sanitize media at CMMC Level 2?", "What does level two say on media?",
+        "What does L2 want for media?", "What does MP.L2-3.8.3 require for media?",
+        "What do CMMC Levels 1 and 2 say on media?", "Media at level 1 or 2?", "Level II media?",
+        "What do levels 2 and 3 say on media?", "Media at levels 1, 2 and 3?",
+        "Media, Level: 2?", "Media at lvl 2?", "L-2 media?", "Level 1 vs 2 on media?",
+        "What does cybersecurity level 2 say on media?",
+        "Does Level 2 want FIPS 140-3 modules for media?", "What does CMMC security L2 say on media?",
+    ])
+    def test_a_level_2_question_treats_it_as_current(self, client, rev_2, question):
+        sent, answer = self._sent(client, question)
+
+        assert _found(sent, "old") == list(range(20))
+        assert 'status="REQUIRED FOR CMMC LEVEL 2"' in sent
+        assert "WITHDRAWN DOCUMENT" not in sent
+        assert "32 CFR 170" in sent
+        given = answer["neuralforge_provenance"]["passages"][0]
+        assert (given["withdrawn"], given["required_for"]) == (True, "CMMC Level 2")
+
+    @pytest.mark.parametrize("question", [
+        "How do we sanitize media?", "What does Level 1 say on media?",
+        "What does Level 3 say on media?", "What does Level 20 say on media?",
+        "Does FIPS 140-3 Security Level 2 cover media?", "Media at Authenticator Assurance Level 2?",
+        "How do we sanitize media at Impact Level 2?", "Media at level 1, 2 weeks from now?",
+        "Does a FIPS 140-2 Level 2 module cover media?", "Media at security levels 1, 2 and 3?",
+        "Does a FIPS140-2 Level 2 module cover media?",
+    ])
+    def test_any_other_question_treats_it_as_withdrawn(self, client, rev_2, question):
+        sent, answer = self._sent(client, question)
+
+        assert _found(sent, "new") == list(range(15))
+        assert sent.count('status="WITHDRAWN DOCUMENT">') == 5
+        assert "CMMC LEVEL 2" not in sent
+        assert "required_for" not in answer["neuralforge_provenance"]["passages"][-1]
+
+    def test_another_withdrawn_document_stays_withdrawn_for_level_2(self, client, library):
+        sent, _ = self._sent(client, "How do we sanitize media at CMMC Level 2?")
+        assert _found(sent, "new") == list(range(15))
+
+    def test_it_is_not_crowded_out_by_another_withdrawn_document(self, library):
+        # The closest 10 are all from a document that is simply withdrawn.
+        library.points.append(library._point("rev2", 0, 0.7, True))
+        library.points[-1]["payload"]["required_for"] = "CMMC Level 2"
+        hits = search_candidates([0.1], 10, query="sanitize media at Level 2")
+        assert "rev2.pdf" in {h["source"] for h in hits}

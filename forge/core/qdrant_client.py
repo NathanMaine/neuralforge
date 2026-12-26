@@ -4,13 +4,17 @@ Provides synchronous helpers around the Qdrant HTTP API using httpx.
 All calls are wrapped in try/except with logging and graceful fallbacks.
 """
 import logging
+import re
 from collections.abc import Collection
 from typing import Optional
 
 import httpx
 
-from forge.config import QDRANT_URL, QDRANT_COLLECTION
+from forge.config import LEVEL_2, QDRANT_URL, QDRANT_COLLECTION
 from forge.core.errors import BackendUnavailable
+from forge.core.part_numbers import (
+    Definition, definition, may_define, named_numbers, section_end, spellings,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +24,24 @@ logger = logging.getLogger(__name__)
 
 _TIMEOUT = 30.0  # seconds
 _BATCH_SIZE = 100
+
+# Looking up a number that a question names.
+_MOST_MENTIONS = 1000     # passages read to find the ones that define it
+_MOST_HEADINGS = 60       # of those, passages whose next ones are read too
+_HEADINGS_EACH = 10       # and no more than this of one document, or it could use them all up
+_DEFINING_DOCUMENTS = 3   # documents that number their parts alike are each given a place
+_READ_ON = 2              # passages after the first; that holds 95% of the SP 800-53 controls
+
+# "CMMC Level 2", "levels 1 and 2", "level two", "L2" and "AC.L2-3.1.1". Not "Level 20", nor
+# the levels of FIPS 140 ("security level 2", "FIPS 140-2 Level 2"), SP 800-63 (assurance)
+# and the cloud guide (impact).
+_ABOUT_LEVEL_2 = re.compile(
+    r"(?<!140-[23] )(?<!assurance )(?<!impact )\b(?:"
+    r"(?<!\bsecurity )(?:(?:levels?|lvl)[\s:-]*"
+    r"(?:(?:1|one|i)\s*(?:and|or|to|through|vs\.?|versus|[&/\u2013-])\s*)?(?:2|two|ii)"
+    r"|levels 1, ?2)|L-?2)\b",
+    re.IGNORECASE,
+)
 
 
 def _url(path: str) -> str:
@@ -290,6 +312,7 @@ def search_vectors(
     limit: int = 10,
     expert: Optional[str] = None,
     current_only: bool = False,
+    where: Optional[dict] = None,
 ) -> list[dict]:
     """Search the collection by vector similarity.
 
@@ -303,12 +326,17 @@ def search_vectors(
         Optional creator/expert name to filter on.
     current_only:
         Leave out passages of withdrawn documents.
+    where:
+        One more Qdrant condition. Every passage is then compared: an approximate
+        search can miss matches of a filter it has no index for. The passages then
+        also have ``ingested_at``, which tells two uploads of a document apart.
 
     Returns
     -------
     list[dict]
         Each dict has keys: ``score``, ``expert``, ``title``, ``text``,
-        ``source``, ``chunk_index``, ``withdrawn``.  Empty list when nothing matches.
+        ``source``, ``chunk_index``, ``withdrawn``, and ``required_for`` where a
+        rule still requires a withdrawn edition.  Empty list when nothing matches.
 
     Raises
     ------
@@ -323,8 +351,12 @@ def search_vectors(
     }
 
     qdrant_filter: dict = {}
-    if expert:
-        qdrant_filter["must"] = [{"key": "creator", "match": {"value": expert}}]
+    must = [{"key": "creator", "match": {"value": expert}}] if expert else []
+    if where:
+        must.append(where)
+        payload["params"] = {"exact": True}
+    if must:
+        qdrant_filter["must"] = must
     if current_only:
         qdrant_filter["must_not"] = [{"key": "withdrawn", "match": {"value": True}}]
     if qdrant_filter:
@@ -348,6 +380,8 @@ def search_vectors(
                 "source": p.get("source", ""),
                 "chunk_index": p.get("chunk_index", 0),
                 "withdrawn": p.get("withdrawn", False),
+                **({"required_for": p["required_for"]} if p.get("required_for") else {}),
+                **({"ingested_at": p["ingested_at"]} if where and p.get("ingested_at") else {}),
             })
         return results
     except httpx.TimeoutException as exc:
@@ -363,24 +397,141 @@ def search_vectors(
         raise BackendUnavailable("vector database") from exc
 
 
-def search_candidates(vector: list[float], limit: int, expert: Optional[str] = None) -> list[dict]:
-    """The closest passages, plus the closest current ones if any of those are withdrawn.
+def _passages_after(vector: list[float], hits: list[dict]) -> dict[tuple, dict]:
+    """The next few passages of the document each of *hits* is from, by document and place."""
+    if not hits:
+        return {}
+    found = search_vectors(vector, _MOST_MENTIONS, where={"should": [
+        {"must": [
+            {"key": "creator", "match": {"value": hit["expert"]}},
+            {"key": "title", "match": {"value": hit["title"]}},
+            {"key": "source", "match": {"value": hit["source"]}},
+            {"key": "chunk_index",
+             "match": {"any": [hit["chunk_index"] + n for n in range(1, _READ_ON + 1)]}},
+        ]} for hit in hits
+    ]})
+    after: dict[tuple, dict] = {}
+    for hit in found:
+        after.setdefault((*_document(hit), hit["chunk_index"]), hit)
+    return after
 
-    A long withdrawn document can fill every place, which would leave nothing
-    current to prefer.
+
+def _document(hit: dict) -> tuple:
+    return hit["expert"], hit["title"], hit["source"], hit.get("ingested_at")
+
+
+def _defining_passages(
+    vector: list[float], question: str, expert: Optional[str], level_2: bool
+) -> list[dict]:
+    """The passages that define the numbers *question* names, with the text that follows each.
+
+    For each number, a few documents that define it: current ones first, then those that
+    spell it as the question does, then those that give it as a CMMC practice or that Level 2
+    requires, then the closest. The numbers take turns.
     """
+    def rank(pair: tuple[Definition, dict]) -> tuple:
+        found, hit = pair
+        required = level_2 and bool(hit.get("required_for"))
+        old = bool(hit["withdrawn"]) and not required
+        return old, not found.as_written, not (found.practice or required), -hit["score"]
+
+    by_number: list[list[list[dict]]] = []
+    for number in named_numbers(question):
+        phrases = [{"key": "text", "match": {"phrase": s}} for s in spellings(number)]
+        mentions = search_vectors(vector, _MOST_MENTIONS, expert, where={"should": phrases})
+        by_document: dict[tuple, list[dict]] = {}
+        for hit in mentions:
+            if may_define(hit["text"], number):
+                by_document.setdefault(_document(hit), []).append(hit)
+        headings = [
+            hit for hits in by_document.values()
+            for hit in sorted(hits, key=lambda hit: hit["chunk_index"])[:_HEADINGS_EACH]
+        ][:_MOST_HEADINGS]
+        after = _passages_after(vector, headings)
+
+        defining: dict[tuple, list[tuple[Definition, dict]]] = {}
+        for hit in headings:
+            following = after.get((*_document(hit), hit["chunk_index"] + 1))
+            found = definition(hit["text"], number, following["text"] if following else "")
+            if found:
+                defining.setdefault(_document(hit), []).append((found, hit))
+        # Uploaded again without `replace`, a document's earlier text stays: the newest counts.
+        # The title is no part of its name: it can come from inside the file, and change.
+        newest = {(document[0], document[2]): pairs for document, pairs in sorted(
+            defining.items(), key=lambda item: item[0][3] or "")}
+        # The first page of a section states what it is about, and later ones can repeat the
+        # number. A line in a summary, much shorter than the section, is not its first page.
+        chosen = sorted((
+            next(pair for pair in pairs if pair[0].length * 2 >= max(d.length for d, _ in pairs))
+            for pairs in newest.values()
+        ), key=rank)
+        once: dict[tuple, tuple[Definition, dict]] = {}
+        for pair in chosen:  # a file can be stored under two creators
+            once.setdefault((pair[1]["source"], pair[1]["text"]), pair)
+        chosen = list(once.values())
+        used, rest = chosen[:_DEFINING_DOCUMENTS], chosen[_DEFINING_DOCUMENTS:]
+        if not level_2 and all(found.as_written for found, _ in used):
+            # Another edition can be the current one: Rev. 3 writes 3.5.3 as 03.05.03.
+            other = [pair for pair in rest if not pair[0].as_written and not rank(pair)[0]]
+            used[-1:] = other[:1] or used[-1:]
+
+        sections = []
+        for found, hit in used:
+            section = [hit]
+            for n in range(1, 1 if found.ends_here else _READ_ON + 1):
+                following = after.get((*_document(hit), hit["chunk_index"] + n))
+                end = section_end(following["text"], number) if following else 0
+                if following and end != 0:  # 0: another section starts right there
+                    section.append(following)
+                if end is not None:
+                    break
+            sections.append(section)
+        by_number.append(sections)
+
+    return [
+        hit
+        for turn in range(_DEFINING_DOCUMENTS)
+        for sections in by_number if turn < len(sections)
+        for hit in sections[turn]
+    ]
+
+
+def search_candidates(
+    vector: list[float], limit: int, expert: Optional[str] = None, query: str = ""
+) -> list[dict]:
+    """The passages to choose from for *query*.
+
+    Those are the closest ones, plus the closest current ones if any of those are
+    withdrawn: a long withdrawn document can fill every place, which would leave nothing
+    current to prefer. A passage that defines a number *query* names carries ``named``,
+    its place among those. All are closest first. ``required_for`` is kept only if the
+    question is about what requires that edition.
+    """
+    def passage(hit: dict) -> tuple:  # as in its id: two creators can have the same file
+        return hit["expert"], hit["source"], hit["chunk_index"], hit["text"]
+
+    level_2 = bool(_ABOUT_LEVEL_2.search(query))
     hits = search_vectors(vector, limit=limit, expert=expert)
-    if not any(hit.get("withdrawn") for hit in hits):
-        return hits
+    more: list[dict] = []
+    if any(hit.get("withdrawn") for hit in hits):
+        more = search_vectors(vector, limit=limit, expert=expert, current_only=True)
+        if level_2:
+            more += search_vectors(vector, limit=limit, expert=expert, where={
+                "key": "required_for", "match": {"value": LEVEL_2}})
+    named = _defining_passages(vector, query, expert, level_2)
 
-    def key(hit):
-        return hit["source"], hit["chunk_index"], hit["text"]
-
-    found = {key(hit) for hit in hits}
-    current = search_vectors(vector, limit=limit, expert=expert, current_only=True)
-    # Any current passage closer than the last hit is in hits already, so
-    # what is added here is farther and the list stays closest first.
-    return hits + [hit for hit in current if key(hit) not in found]
+    if named or more:
+        once: dict[tuple, dict] = {}
+        for hit in hits + more:
+            once.setdefault(passage(hit), hit)
+        for place, hit in enumerate(named):
+            once.setdefault(passage(hit), hit).setdefault("named", place)
+        hits = sorted(once.values(), key=lambda hit: -hit["score"])
+    for hit in hits:
+        hit.pop("ingested_at", None)
+        if not level_2:
+            hit.pop("required_for", None)
+    return hits
 
 
 def _create_collection(vector_size: int) -> bool:

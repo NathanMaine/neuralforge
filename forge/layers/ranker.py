@@ -110,8 +110,16 @@ def allocate_budget(
     return budget
 
 
+def outdated(hit: dict) -> bool:
+    """Whether a passage is withdrawn and the question is not about what still requires it."""
+    return bool(hit.get("withdrawn")) and not hit.get("required_for")
+
+
 def prefer_current(hits: list[dict], limit: int) -> list[dict]:
     """The best *limit* passages of *hits* (best first), current documents winning.
+
+    Passages marked ``named``, which define a number the question names, go first and
+    take at most half of the places. Any beyond that keep the place they had.
 
     A withdrawn document's passage keeps a place only if it ranks among the best
     *limit*, and those get at most a quarter of the places (one when there are
@@ -119,10 +127,16 @@ def prefer_current(hits: list[dict], limit: int) -> list[dict]:
     altogether: a rule can still require a withdrawn edition. Places that
     nothing current can take go to withdrawn passages.
     """
-    current = [hit for hit in hits if not hit.get("withdrawn")]
-    old = [hit for hit in hits if hit.get("withdrawn")]
+    named = sorted((hit for hit in hits if "named" in hit), key=lambda hit: hit["named"])
+    first = named[:max(limit // 2, 1)]
+    hits = [
+        {key: value for key, value in hit.items() if key != "named"}
+        for hit in first + [hit for hit in hits if hit not in first]
+    ]
+    current = [hit for hit in hits if not outdated(hit)]
+    old = [hit for hit in hits if outdated(hit)]
     share = max(limit // 4, 1) if limit > 1 else 0
-    earned = sum(bool(hit.get("withdrawn")) for hit in hits[:limit])
+    earned = sum(outdated(hit) for hit in hits[:limit])
     kept_old = max(min(earned, share), limit - len(current))
     return current[:max(0, limit - min(kept_old, len(old)))] + old[:kept_old]
 

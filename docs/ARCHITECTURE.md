@@ -124,12 +124,12 @@ stateDiagram-v2
 |:---|:---|
 | `engine.py` | 4-layer context assembly with budget allocation |
 | `compressor.py` | AAAK (Always Ask, Always Keep) compression: removes extra spacing from passages without changing their words |
-| `ranker.py` | Token budget allocation across layers, current documents ahead of withdrawn ones |
+| `ranker.py` | Token budget allocation across layers, passages that define a number the question names first, current documents ahead of withdrawn ones |
 
 **Budget allocation strategy:**
 
 ```
-Layer 0 (Identity):    Its own size, about 65 tokens, or 125 with the note on withdrawn documents
+Layer 0 (Identity):    Its own size, about 65 tokens; notes on withdrawn documents add up to 120
 Layer 1 (Graph):       Its own size, at most a fifth when passages follow; nothing when there are no graph lines
 Layer 3 (Deep):        About a third, only for a caller that runs a deep search
 Layer 2 (Compressed):  Everything the other layers leave
@@ -179,9 +179,10 @@ flowchart TD
   graph_ctx --> embed["Embed the question with Triton"]
   embed --> near["60 nearest candidates from Qdrant"]
   near --> current["If any is withdrawn, add the 60 nearest current ones"]
-  current --> floor["Drop passages below RETRIEVAL_MIN_SCORE"]
+  current --> number["If the question names a control or clause number, look up the passages that define it"]
+  number --> floor["Drop passages below RETRIEVAL_MIN_SCORE, except defining ones"]
   floor --> rank["Take turns between similarity and BM25 order"]
-  rank --> keep["Keep 20: withdrawn ones at most 5, placed last and labelled"]
+  rank --> keep["Keep 20: up to 10 defining ones first; withdrawn ones last, at most 5, labelled"]
   keep --> budget["Trim spacing; fit what the graph lines leave of CHAT_CONTEXT_TOKENS (4000)"]
   budget --> model["Model server answers"]
   model --> attribution["Attribution check and provenance"]
@@ -198,7 +199,7 @@ flowchart TD
 
 - **Collection:** `neuralforge` (configurable)
 - **Vector size:** 768 dimensions (nomic-embed-text v1.5)
-- **Payload fields:** text, creator, title, source, source_type, chunk_index, ingested_at, and `withdrawn` on passages of withdrawn documents
+- **Payload fields:** text, creator, title, source, source_type, chunk_index, ingested_at, `withdrawn` on passages of withdrawn documents, and `required_for` where a rule still requires the withdrawn edition
 - **Persistence:** Docker volume (`qdrant-data`)
 
 ### Graph Store (Parquet)

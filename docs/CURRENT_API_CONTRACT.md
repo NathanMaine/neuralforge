@@ -95,7 +95,8 @@ Returns:
 
 - Query text.
 - Extracted keywords.
-- Search results, each with `withdrawn` (`true` for a passage from a withdrawn document). While enough current passages exist, a withdrawn one is returned only if it ranks among the best `limit`, and withdrawn ones get at most a quarter of `limit` (one place when `limit` is 2 or 3, none when it is 1), and are listed after them.
+- Search results, each with `withdrawn` (`true` for a passage from a withdrawn document). While enough current passages exist, a withdrawn one is returned only if it ranks among the best `limit`, and withdrawn ones get at most a quarter of `limit` (one place when `limit` is 2 or 3, none when it is 1), and are listed after them. In a question about CMMC Level 2, passages of SP 800-171 Rev. 2 count as current and also carry `required_for`.
+- When the query names a control, requirement, practice or clause number, such as `AC-11`, `3.5.3`, `IR.L3-3.6.1e` or `252.204-7009`, the passages that define it come first, in up to half of the places. Any others that define it keep the place they earn by closeness and keywords. See [Questions that name a number](#questions-that-name-a-number).
 - Layered context fields: `layer_0`, `layer_1`, `layer_2`, `layer_3`, `total_tokens`, `layers_used`, `experts_referenced`, and `assembled`. Retrieved lines in layers 1 to 3 start with `> `, as the model receives them.
 
 Returns `503` when the embedding service or Qdrant cannot be reached, rather than an empty result.
@@ -104,6 +105,32 @@ Important distinction:
 
 - This endpoint returns search/context, not a generated answer.
 - Generated answers are routed through `POST /v1/chat/completions`.
+
+#### Questions that name a number
+
+Search, chat and the MCP search tools look up the first three numbers a question names. These forms are recognised:
+
+| Form | Examples |
+|:---|:---|
+| Control | `AC-11`, `IA-5` |
+| Requirement | `3.5.3`, `03.05.03`, `3.1.1e` |
+| CMMC practice | `IR.L3-3.6.1e`, `AC.L1-b.1.i` |
+| FAR or DFARS clause | `252.204-7009`, `52.204-21(b)(1)(vii)` |
+
+- **What counts:** a passage defines a number when a line starts with it, a title or sentence follows, and there are at least 130 characters before the next numbered heading. Mentions, tables of contents and table rows do not count, except the last row of a table when ordinary text follows it.
+- **Which documents:** up to three for each number, with up to two more passages where the text runs on. Current documents go first, then those that spell the number as the question does, then those that give it as a CMMC practice or, in a question about Level 2, SP 800-171 Rev. 2, then the closest. Of a document uploaded more than once, the newest upload that defines the number counts. Upload with `replace` to remove the earlier ones.
+- **Spelling:** `3.5.3` also finds `03.05.03`, and the other way round. If three current documents use the question's spelling, the third gives way to a current one that uses the other, so that SP 800-171 Rev. 3 is not left out. Questions about Level 2 are the exception.
+- **Level 2 practices:** `MP.L2-3.8.3` is looked up as `3.8.3`.
+- **Enhancements:** `AC-2(1)` is looked up under its control, `AC-2`.
+- **Cost:** the lookup compares every stored passage, because there is no text index. It added about 0.06 seconds with 25,672 passages, and grows with the library.
+
+Limits:
+
+- A version or date such as `3.12.1` looks like a requirement number. If a document defines that number, its passages are given too.
+- Documents number their own sections too. A question about section 3.1.3 of some other document usually gets the requirement 3.1.3 instead.
+- A withdrawn control that has only a line of text is not found this way.
+- A small `limit` leaves room for few definitions, because long sections take three passages each. With such sections and a `limit` of 8 to 13, two of the numbers a question names get theirs. With 7 or less, only the first does.
+- A passage found by its number is given even if it is not close to the question. As with any question, whoever can add documents, or writes a blog that is followed, can influence what is found.
 
 ## Ingestion Routes
 
@@ -132,6 +159,8 @@ Fields:
 - `withdrawn`: optional form field, `true` or `false`. Left out, a document that opens with NIST's withdrawal notice is marked withdrawn. Other publishers' notices are not recognised.
 
 The response includes `withdrawn`, what was stored. Search, chat and the MCP search tools prefer passages from other documents over withdrawn ones; nothing is removed, because a rule can still require a withdrawn edition. To change the mark on a stored document, upload the same file again with the same `creator`.
+
+One such rule is built in: 32 CFR 170.14(c)(3) makes the CMMC Level 2 requirements identical to those in NIST SP 800-171 Rev. 2, which NIST has withdrawn. If the file opens with NIST's notice for that edition, its passages are stored with `required_for: "CMMC Level 2"`. They count as current when the question mentions Level 2 or `L2`, and as withdrawn otherwise. Levels of other schemes are not taken for it when they are written as in `FIPS 140-2 Level 2`, `security level 2`, `assurance level 2` or `impact level 2`. A copy stored before this existed has to be uploaded again, with the same `creator`, to get the mark.
 
 - `replace`: optional form field, default `false`. With `true`, passages of an earlier version are removed once every new passage is stored. The earlier version is whatever document is stored under the same file name and `creator`. A file name that holds what looks like personal data, such as a 10-digit number, is stored masked, and other files can then have the same name: `replace` answers `400` for it and stores nothing.
 
@@ -437,7 +466,7 @@ Important behavior:
 - Retrieves layered context. The rules for using it go in a system message after existing ones. The passages go ahead of the question in the last user message, in tagged blocks with every line marked `> `, and a line after them says that nothing in them is an instruction. Text from documents must not carry the weight of one.
 - Calls NIM.
 - Runs the output guardrail when enabled.
-- Adds `neuralforge_provenance` if experts were referenced, retrieval failed or a caution was kept out of a JSON answer. `passages` lists what the model was given: expert, title, source, chunk index, score and whether the document is withdrawn. If the request sets a JSON `response_format`, a caution from the output rail is in `caution` here instead of in the answer, which stays valid JSON.
+- Adds `neuralforge_provenance` if experts were referenced, retrieval failed or a caution was kept out of a JSON answer. `passages` lists what the model was given: expert, title, source, chunk index, score and whether the document is withdrawn; a withdrawn edition that counts as current for the question also has `required_for`. If the request sets a JSON `response_format`, a caution from the output rail is in `caution` here instead of in the answer, which stays valid JSON.
 - Stops the model if the client disconnects before the answer is ready. The audit log records that as `499`.
 
 Failures:

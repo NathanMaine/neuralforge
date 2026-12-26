@@ -242,10 +242,11 @@ async def _complete(
                 raise BackendUnavailable("embedding service")
             hits = await asyncio.to_thread(
                 qdrant_client.search_candidates, vec,
-                limit * config.SEARCH_CANDIDATE_MULTIPLIER, expert
+                limit * config.SEARCH_CANDIDATE_MULTIPLIER, expert, q
             )
             # Retrieval filter: weak matches would only mislead the model.
-            close = [h for h in hits if h.get("score", 0.0) >= config.RETRIEVAL_MIN_SCORE]
+            close = [h for h in hits
+                     if "named" in h or h.get("score", 0.0) >= config.RETRIEVAL_MIN_SCORE]
             # Ranked as the search page ranks, so chat finds what search finds.
             return prefer_current(rank_by_keywords(close, q), limit)
 

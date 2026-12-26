@@ -93,6 +93,7 @@ ALLOWED_HOSTS = {
 
 # Search
 SEARCH_DEFAULT_LIMIT = 10
+LEVEL_2 = "CMMC Level 2"  # what still requires SP 800-171 Rev. 2, as stored with its passages
 SEARCH_CANDIDATE_MULTIPLIER = 3
 # Passages chat adds to a question, and the token budget they must fit in. The
 # model's window must hold that budget, the conversation and the answer.

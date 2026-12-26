@@ -54,6 +54,18 @@ def is_withdrawn(text: str) -> bool:
             and "has been withdrawn" in opening)
 
 
+def still_required_for(text: str) -> Optional[str]:
+    """What still requires a withdrawn document, if anything does.
+
+    32 CFR 170.14(c)(3) makes CMMC Level 2 identical to SP 800-171 Rev. 2, which NIST
+    withdrew in May 2024 in favour of Rev. 3.
+    """
+    opening = " ".join(text[:4000].split())
+    if "Withdrawn Publication Series/Number NIST SP 800-171r2 " in opening:
+        return config.LEVEL_2
+    return None
+
+
 def _read_part(archive, name: str) -> str:
     # A small zip can expand to gigabytes and can lie about its size, so read
     # no further than the limit. zipfile can only bound deflate while unpacking.

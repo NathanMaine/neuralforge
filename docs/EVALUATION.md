@@ -2,7 +2,7 @@
 
 `forge/eval/golden.py` asks a running NeuralForge a set of questions with known answers and scores the replies by exact text matching. No model judges the result. The answers themselves can still vary from run to run, so read small differences with care.
 
-## The question set
+## The question sets
 
 `eval/compliance_questions.jsonl` is written against 76 public US government PDFs on CMMC, NIST SP 800, FIPS, DFARS and FAR, and CUI. The documents are not in the repository; the file names in the set say which ones it expects, and they must be uploaded under those names.
 
@@ -12,6 +12,8 @@
 | `control` | A question by control or clause number |
 | `version` | The current document has to win over a superseded or withdrawn one |
 | `decision` | What to do in a practical situation |
+
+`eval/control_questions.jsonl` holds 30 more questions, kept back from tuning: 20 name a control, requirement or clause drawn at random from the documents, and 10 are about CMMC Level 2 and the editions of SP 800-171. The commands below take either file.
 
 ## Check the set against the documents
 
@@ -85,9 +87,9 @@ A fact that the answer states in other words is scored as missing unless the set
 
 Text matching can also err the other way: an answer that mentions the right figure while stating the old one as current passes the facts check. The check for superseded figures catches only the listed wordings, so a paraphrase passes: read its count as a minimum.
 
-This is a development set. The changes described below were chosen after reading its answers, so the scores show progress on these 60 questions and not how the platform does on new ones. That needs a second set that nobody tunes against.
+This is a development set. The changes described below were chosen after reading its answers, so the scores show progress on these 60 questions and not how the platform does on new ones. The questions kept back show that, but only for questions by number and about Level 2.
 
-The question set leans lenient in places. `cp-7-requirement` and `ir-9-requirement` ask for one phrase each, `planning-scrm-scope` can be passed by repeating words from the question, `ac-11-requirement` does not require the lock to hold until the user signs in again, and `intrusion-first-actions` does not require the 90-day image preservation.
+The question set leans lenient in places. `cp-7-requirement` and `ir-9-requirement` ask for one phrase each, `planning-scrm-scope` can be passed by repeating words from the question, `ac-11-requirement` does not require the lock to hold until the user signs in again, and `intrusion-first-actions` does not require the 90-day image preservation. Among the questions kept back, a wrong answer can hold the facts of `h-3-1-20` and `h-l2-rev3-supply-chain`, and `h-l2-fips` can be passed by repeating the question.
 
 ## First results, 2026-12-24
 
@@ -241,3 +243,36 @@ This compares four setups with the same documents and the same model: the versio
 - **Times are a rough guide.** Another machine was using the same model server. The platform also makes a second, short model call to judge the question.
 
 These graders were more lenient than the previous one, who gave the same "before" answers 29 and 27 correct. And the changes to the platform were chosen on these 60 questions, which favours it over the plain setup.
+
+## Questions that name a number, 2026-12-26
+
+Embeddings hardly tell one control number from another, so search and chat now also [look the number up](CURRENT_API_CONTRACT.md#questions-that-name-a-number). SP 800-171 Rev. 2 also counts as current when a question is about CMMC Level 2, because 32 CFR 170 assesses Level 2 against it. "Before" is the version called "Now" in the section above. The documents and the model are the same, and SP 800-171 Rev. 2 was uploaded again to get its new mark.
+
+**Passages.** All the needed facts are among chat's 20 passages for 30 of the 30 questions kept back, against 14 before, and for 49 of the 60, against 44. No question lost a fact. SP 800-53, SP 800-171 Rev. 2, SP 800-172 and CMMC Levels 1 and 3 define 480 controls, requirements and practices in this library: asked for by number, 471 definitions reach chat, against 35 before. That count comes from a one-off script that is not in the repository.
+
+**Answers.** 46 questions were asked: the 30 kept back, the 11 of the 60 whose passages changed, and 5 more of the 60 about Level 2. The other 44 get the same passages as before. Each version ran twice. Two graders took half of the questions each, with all four answers to a question unlabelled.
+
+| 46 questions | Before, run 1 | Before, run 2 | After, run 1 | After, run 2 |
+|:---|---:|---:|---:|---:|
+| Correct | 18 | 19 | 41 | 44 |
+| Partial | 7 | 7 | 3 | 1 |
+| Wrong | 21 | 20 | 2 | 1 |
+| Outdated guidance presented as current | 0 | 0 | 0 | 0 |
+| All facts present, by text matching | 54% | 54% | 96% | 96% |
+| Median seconds for an answer | 9.2 | 8.6 | 9.7 | 9.1 |
+
+| Correct answers by kind of question | Before, run 1 | Before, run 2 | After, run 1 | After, run 2 |
+|:---|---:|---:|---:|---:|
+| Kept back, by number (20) | 3 | 4 | 18 | 20 |
+| Kept back, Level 2 and editions (10) | 9 | 9 | 9 | 10 |
+| `control` questions of the 60 (10) | 1 | 1 | 9 | 9 |
+| Other questions of the 60 (6) | 5 | 5 | 5 | 5 |
+
+- **What improved:** with both runs counted, 26 answers got better, 2 got worse and 18 stayed the same (sign test, p < 0.001).
+- **What got worse, in one run of the two:** `h-l2-rev3-supply-chain` said that Level 2 has supply chain requirements, and named a section that Rev. 2 does not have. `h-ra-l3` misstated an assessment objective.
+- **What is still not right:** `assessment-score-floor`, whose passages do not hold the scores, and `dfars-7009-support-use`, where the clause runs on past the passages chat gets.
+- **No gain shown for Level 2:** those questions were already answered well, so counting Rev. 2 as current made no difference that these runs can show.
+
+The code was corrected between the first runs on these questions and the ones reported here, and again after them. The corrections came from code reviews, not from the answers, and the last ones left the passages of all 90 questions as they were. All the numbers asked about are defined in the library, so this does not show what happens with a number that is not.
+
+**A section of another document is still hard to find.** Other documents in this library have 62 sections numbered like a requirement. Asked "What does section 3.1.3 of NIST SP 800-137 say?" and the like, the platform had the right section among 20 passages for 10 of the 62, and for none before. It gives the requirement with that number instead.

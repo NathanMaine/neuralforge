@@ -35,7 +35,8 @@ async def search_experts(query: str, limit: Annotated[int, Field(ge=1, le=100)] 
         return json.dumps({"results": [], "error": "embedding service unavailable"})
     try:
         hits = await asyncio.to_thread(
-            qdrant_client.search_candidates, vec, limit * config.SEARCH_CANDIDATE_MULTIPLIER
+            qdrant_client.search_candidates, vec, limit * config.SEARCH_CANDIDATE_MULTIPLIER,
+            None, query,
         )
         results = prefer_current(hits, limit)
     except BackendUnavailable as exc:
@@ -80,9 +81,11 @@ async def get_context(
         if vec is None:
             raise BackendUnavailable("embedding service")
         hits = await asyncio.to_thread(
-            qdrant_client.search_candidates, vec, limit * config.SEARCH_CANDIDATE_MULTIPLIER, expert
+            qdrant_client.search_candidates, vec, limit * config.SEARCH_CANDIDATE_MULTIPLIER,
+            expert, q,
         )
-        close = [h for h in hits if h.get("score", 0.0) >= config.RETRIEVAL_MIN_SCORE]
+        close = [h for h in hits
+                 if "named" in h or h.get("score", 0.0) >= config.RETRIEVAL_MIN_SCORE]
         return prefer_current(close, limit)
 
     try:

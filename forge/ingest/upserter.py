@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import uuid
+from typing import Optional
 from weakref import WeakValueDictionary
 
 from forge.core import embeddings, qdrant_client
@@ -75,6 +76,7 @@ async def ingest_chunks(
     source_type: str = "document",
     label: str = "",
     withdrawn: bool = False,
+    required_for: Optional[str] = None,
 ) -> int:
     """Batch embed chunks via Triton and upsert to Qdrant.
 
@@ -97,6 +99,9 @@ async def ingest_chunks(
     withdrawn:
         The publisher has withdrawn the document. Search and chat prefer
         other passages. Point ids are the same either way.
+    required_for:
+        What still requires the withdrawn document. It counts as current in
+        questions about that.
 
     Returns
     -------
@@ -137,6 +142,7 @@ async def ingest_chunks(
                 "chunk_index": i,
                 "ingested_at": timestamp,
                 **({"withdrawn": True} if withdrawn else {}),
+                **({"required_for": required_for} if withdrawn and required_for else {}),
             },
         })
 

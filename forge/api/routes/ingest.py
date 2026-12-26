@@ -19,6 +19,7 @@ from forge.ingest.chunker import chunk_document, chunk_text
 from forge.ingest.conversation_miner import mine_conversation
 from forge.ingest.document_loader import (
     LOADERS, DocumentTooLarge, ReaderUnavailable, UnsupportedDocument, is_withdrawn, load_document,
+    still_required_for,
     too_large,
 )
 from forge.ingest.pii_scrubber import scrub_pii
@@ -219,6 +220,7 @@ async def upload_document(
                 source_type="document",
                 label=scrub_pii(label)[0].replace("_", " "),
                 withdrawn=withdrawn,
+                required_for=still_required_for(doc_text),
             )
             _require_stored(len(chunks), ingested)
 

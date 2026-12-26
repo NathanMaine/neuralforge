@@ -48,6 +48,7 @@ NeuralForge stores your documents and blogs as passages attributed to the creato
 | Guardrails on the chat endpoint | NeMo Guardrails judges the latest user message, and adds a caution when it spots an unknown person credited in forms such as "According to X" or "X Y argues". |
 | Disagreements between experts | A scheduled job samples expert pairs, compares their closest sampled passages and has the model label them. |
 | Knowledge that changes over time | Every relationship has `valid_from` and `valid_to`. |
+| Answers from the current edition | Withdrawn documents are marked, labelled and listed last, and a question that names a control number gets the passage that defines it. See [Keeping Answers Current](#keeping-answers-current). |
 
 ---
 
@@ -59,7 +60,8 @@ NeuralForge stores your documents and blogs as passages attributed to the creato
 | Ingestion | PDFs are read in a separate process with a time limit and, on Linux, a memory limit; uploads are size-limited, and failed storage is reported so a retry is safe. |
 | Control catalogs | In uploaded catalogs each control such as `AC-11 DEVICE LOCK` starts a new passage (very short ones stay with a neighbour, long ones span several), and the document's name is embedded with each passage to help questions that name it. |
 | Retrieval | In chat, weak matches are left out. Among the nearest passages, similarity and keyword ranking take turns, so an exact term can lift a passage that similarity ranked low. |
-| Withdrawn documents | An upload that opens with NIST's withdrawal notice is marked. In a list of four or more, current documents then get at least three of every four places while they last, and the model is told which passages are withdrawn. |
+| Withdrawn documents | They are marked when uploaded, listed after current ones, and labelled for the model. NIST SP 800-171 Rev. 2 counts as current in questions about CMMC Level 2. [How it works](#withdrawn-documents). |
+| Questions by number | A question that names a control, requirement or clause, such as `AC-11`, `3.5.3` or `252.204-7009`, also looks that number up, and the passages that define it come first. [How it works](#questions-that-name-a-control). |
 | Guardrails | With guardrails on, a rail that cannot run fails the request. Only the latest user message is judged, and the `X-NeuralForge-Bypass` header skips the rails. |
 | Privacy | Details joined to a file name by underscores are masked too, and Qdrant no longer reports usage statistics. |
 | GPU | On the GPU, Triton releases the extra memory its arena grew to after each request; cuGraph scores nodes that have no edges. |
@@ -420,6 +422,39 @@ Context is assembled in layers. A chat request uses layers 0 to 2; `/api/search`
 
 ---
 
+## Keeping Answers Current
+
+Standards get replaced and policies get rewritten, but to an embedding the old and the new text look much the same, and so do `AC-11` and `AC-12`. Search, chat and the MCP search tools therefore do two more things.
+
+### Withdrawn documents
+
+| When | What happens |
+|:---|:---|
+| Upload | A document that opens with NIST's withdrawal notice is marked as withdrawn. For any other document, add `withdrawn=true` to the upload. |
+| Search | Current passages go first. In a list of four or more they get at least three of every four places while they last, and withdrawn ones come at the end. |
+| Answer | The model is told which passages are withdrawn, and search results carry `"withdrawn": true`. |
+| CMMC Level 2 | NIST withdrew SP 800-171 Rev. 2, but 32 CFR 170 still assesses Level 2 against it. It counts as current in a question that mentions Level 2, and as withdrawn in any other. |
+
+```bash
+curl -X POST http://localhost:8090/api/ingest/documents \
+  -F "file=@access-policy-2023.pdf" -F "creator=Security Team" -F "withdrawn=true"
+```
+
+Nothing is deleted. To change a mark, upload the same file again with the same `creator`.
+
+### Questions that name a control
+
+"What does AC-11 require?" is answered from the text of AC-11, not from passages that are merely about access control:
+
+1. **Read the number.** Controls (`AC-11`), requirements (`3.5.3`), CMMC practices (`IR.L3-3.6.1e`) and FAR or DFARS clauses (`252.204-7009`) are recognised, up to three in a question.
+2. **Find its definition.** That is a passage where a line starts with the number and a title and text follow. Mentions and tables of contents do not count. `3.5.3` also finds `03.05.03`, as SP 800-171 Rev. 3 writes it.
+3. **Choose the documents.** Up to three for each number, current ones first.
+4. **Put them first.** They get up to half of the places, with the text that follows them. The passages that search finds in the usual way keep the rest.
+
+On 30 questions that name a number, 20 of them kept back from tuning, 4 and 5 answers were correct in two runs without this, and 27 and 29 with it. See the [evaluation](docs/EVALUATION.md#questions-that-name-a-number-2026-12-26) and the [exact rules and limits](docs/CURRENT_API_CONTRACT.md#questions-that-name-a-number).
+
+---
+
 ## Discover Relationships
 
 NeuralForge builds a graph of your experts. Uploading content creates the expert node. Relationships come from the discovery job (every 6 hours) or from edges you add through the graph API or MCP.
@@ -482,7 +517,7 @@ Ingested content is scrubbed of the same PII patterns before it is stored.
 
 ## Benchmarks
 
-`forge/eval/golden.py` scores retrieval and answers against 60 questions with known answers about public compliance documents. The results are in [Evaluation](docs/EVALUATION.md). They come from a few runs on one machine. The times, sizes and memory figures given for the DGX Spark are single observations from that machine, not benchmarks.
+`forge/eval/golden.py` scores retrieval and answers against 60 questions with known answers about public compliance documents, and 30 more that were kept back from tuning. The results are in [Evaluation](docs/EVALUATION.md). They come from a few runs on one machine. The times, sizes and memory figures given for the DGX Spark are single observations from that machine, not benchmarks.
 
 ---
 
@@ -490,7 +525,7 @@ Ingested content is scrubbed of the same PII patterns before it is stored.
 
 - **NIM tested on one machine:** the default NIM, `llama-3.1-8b-instruct:2.2.0`, has run on a DGX Spark with `NIM_KVCACHE_PERCENT=0.30`. The smoke test passed and questions about ingested documents were answered. Not tried: x86 hosts and discrete GPUs, the default memory setting, other NIM models, a first start that downloads the model during `docker compose up`, and the discovery job. On the same Spark, cuGraph's PageRank and community results matched networkx on an example graph.
 - **Off-topic questions:** on the one tried, the default 8B model said the context did not cover it and then answered from general knowledge. `GUARDRAILS_TOPIC` is meant to refuse such questions; it has not been tried with this model.
-- **Answer quality needs tuning:** on the 60-question [evaluation set](docs/EVALUATION.md), 37 and 39 answers were fully correct and 9 were wrong in two runs. The simplest setup, the 20 nearest passages and one prompt, got 32 and 33 correct, so the platform's own ranking and layers add only a little. A superseded document that carries no NIST withdrawal notice can still win over a current one, and questions by control number are weak.
+- **Answer quality needs tuning:** on the 60-question [evaluation set](docs/EVALUATION.md), 37 and 39 answers were fully correct and 9 were wrong in two runs. The simplest setup, the 20 nearest passages and one prompt, got 32 and 33 correct, so the platform's own ranking and layers add only a little. Questions that name a control number were the weak spot. Looking the number up raised the correct answers from 4 and 5 to 27 and 29, on 30 such questions. A superseded document that carries no NIST withdrawal notice can still win over a current one.
 - **Documents can try to steer answers:** retrieved text is marked as quoted and the model is told not to follow it. That stops most planted instructions, [not all](docs/EVALUATION.md#instructions-planted-in-documents).
 - **No reranking:** results are ordered by embedding similarity and keyword match, with no reranker model.
 - **Topic rankings need links:** ingestion does not create concept nodes or expert-to-concept edges.

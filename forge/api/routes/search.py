@@ -103,7 +103,7 @@ async def search(
         if vec is None:
             raise BackendUnavailable("embedding service")
         return await asyncio.to_thread(
-            qdrant_client.search_candidates, vec, limit * SEARCH_CANDIDATE_MULTIPLIER, expert
+            qdrant_client.search_candidates, vec, limit * SEARCH_CANDIDATE_MULTIPLIER, expert, query
         )
 
     # --- Vector search function ---
