@@ -18,7 +18,22 @@ def _json_object(name: str) -> dict:
     return value
 
 
-# NIM (LLM via TensorRT-LLM)
+def _whole_number(name: str, default: int, minimum: int) -> int:
+    """An optional setting holding a whole number of at least *minimum*."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = None
+    if value is None or value < minimum:
+        raise RuntimeError(
+            f"{name} must be a whole number of at least {minimum}, for example {default}.")
+    return value
+
+
+# NIM (LLM server)
 NIM_URL = os.environ.get("NIM_URL", "http://nim-llm:8000")
 NIM_MODEL = os.environ.get("NIM_MODEL", "meta/llama-3.1-8b-instruct")
 # Seconds to wait for the model to answer (or, when streaming, between chunks).
@@ -27,11 +42,9 @@ NIM_TIMEOUT = float(os.environ.get("NIM_TIMEOUT", "120"))
 # before answering needs {"enable_thinking": false}, or the guardrail blocks all.
 NIM_CHAT_TEMPLATE_KWARGS = _json_object("NIM_CHAT_TEMPLATE_KWARGS")
 
-# Triton (embedding + reranking)
+# Triton (embedding)
 TRITON_URL = os.environ.get("TRITON_URL", "http://triton-embed:8000")
-TRITON_GRPC_URL = os.environ.get("TRITON_GRPC_URL", "triton-embed:8001")
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "embedding")
-RERANK_MODEL = os.environ.get("RERANK_MODEL", "reranker")
 EMBED_CACHE_TTL = int(os.environ.get("EMBED_CACHE_TTL", "300"))
 EMBED_CACHE_MAX = int(os.environ.get("EMBED_CACHE_MAX", "500"))
 EMBED_BATCH_SIZE = int(os.environ.get("EMBED_BATCH_SIZE", "32"))
@@ -44,7 +57,6 @@ QDRANT_COLLECTION = os.environ.get("QDRANT_COLLECTION", "neuralforge")
 
 # cuGraph
 GRAPH_DATA_DIR = os.environ.get("GRAPH_DATA_DIR", "data/graph")
-GRAPH_RELOAD_INTERVAL = int(os.environ.get("GRAPH_RELOAD_INTERVAL", "300"))
 
 # NeMo Guardrails
 GUARDRAILS_CONFIG_DIR = os.environ.get("GUARDRAILS_CONFIG_DIR", "forge/guardrails/config")
@@ -79,13 +91,13 @@ ALLOWED_HOSTS = {
     if h.strip()
 }
 
-# Server
-HOST = os.environ.get("HOST", "0.0.0.0")
-PORT = int(os.environ.get("PORT", "8090"))
-
 # Search
 SEARCH_DEFAULT_LIMIT = 10
 SEARCH_CANDIDATE_MULTIPLIER = 3
+# Passages chat adds to a question, and the token budget they must fit in. The
+# model's window must hold that budget, the conversation and the answer.
+CHAT_PASSAGES = 20
+CHAT_CONTEXT_TOKENS = _whole_number("CHAT_CONTEXT_TOKENS", 4000, minimum=200)
 BM25_MAX_KEYWORDS = 256  # distinct words; a whole question, preamble and all
 BM25_MIN_KEYWORD_LEN = 3  # keeps CUI, MFA, SSP
 
@@ -99,9 +111,3 @@ DISCOVERY_PAIRS_PER_RUN = int(os.environ.get("DISCOVERY_PAIRS_PER_RUN", "20"))
 DISCOVERY_CONFIDENCE_FLOOR = float(os.environ.get("DISCOVERY_CONFIDENCE_FLOOR", "0.6"))
 # Two experts share a topic when two of their passages are at least this similar.
 DISCOVERY_MIN_SIMILARITY = float(os.environ.get("DISCOVERY_MIN_SIMILARITY", "0.65"))
-
-# File Types
-SUPPORTED_FILE_TYPES = {
-    ".mp3", ".mp4", ".mkv", ".m4a", ".wav", ".flac", ".webm",
-    ".txt", ".md", ".pdf", ".json", ".docx", ".html", ".csv",
-}

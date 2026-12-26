@@ -4,11 +4,12 @@ Uses pandas (NOT cuDF) so the store works on any platform without a GPU.
 Nodes and edges are stored as DataFrames and persisted to Parquet files.
 """
 import json
+import logging
 import os
 from datetime import datetime
 from typing import Optional
-from uuid import uuid4
 
+import numpy as np
 import pandas as pd
 
 from forge.graph.models import (
@@ -19,6 +20,8 @@ from forge.graph.models import (
     Node,
     NodeType,
 )
+
+logger = logging.getLogger(__name__)
 
 # Column schemas for the DataFrames
 _NODE_COLUMNS = ["id", "name", "node_type", "description", "metadata", "created_at"]
@@ -55,6 +58,7 @@ class GraphStore:
 
         self.nodes_df = self._load_or_create(self._nodes_path, _NODE_COLUMNS)
         self.edges_df = self._load_or_create(self._edges_path, _EDGE_COLUMNS)
+        self._repair_numbers()
         # Counts changes, so that an engine knows its graph is out of date.
         self.revision = 0
         # Set while a node exists only in memory; cleared by a successful save.
@@ -71,20 +75,56 @@ class GraphStore:
             return pd.read_parquet(path)
         return pd.DataFrame(columns=columns)
 
+    def _repair_numbers(self) -> None:
+        """Give edges stored with NaN or infinite numbers the default instead.
+
+        Earlier versions kept them, and an edge holding one cannot be read,
+        changed or deleted.
+        """
+        for column in ("weight", "confidence"):
+            if column in self.edges_df and not self.edges_df.empty:
+                numbers = self.edges_df[column].astype(float)
+                bad = ~np.isfinite(numbers)
+                if bad.any():
+                    logger.warning("Set %s to 1.0 on %d edges that had no number", column, bad.sum())
+                    self.edges_df[column] = numbers.mask(bad, 1.0)
+
     @staticmethod
     def _serialize_json(value) -> str:
-        """Serialize a value to a JSON string for storage."""
+        """Serialize a value to a JSON string for storage.
+
+        Raises ValueError for what no JSON reply could carry: NaN, infinity and
+        broken characters.
+        """
         if isinstance(value, str):
             return value
-        return json.dumps(value)
+        json.dumps(value, ensure_ascii=False).encode()
+        return json.dumps(value, allow_nan=False)
+
+    @staticmethod
+    def check_text(*values: Optional[str]) -> None:
+        """Raise ValueError for text with broken characters.
+
+        One such value in a row would make every later save fail.
+        """
+        for value in values:
+            if value is not None:
+                value.encode()
 
     @staticmethod
     def _deserialize_json(value: str):
-        """Deserialize a JSON string back to a Python object."""
+        """Deserialize a JSON string back to a Python object.
+
+        Earlier versions stored NaN, read as None, and broken characters, read as "?".
+        """
         if not isinstance(value, str):
             return value
         try:
-            return json.loads(value)
+            loaded = json.loads(value, parse_constant=lambda name: None)
+            if "\\ud" in value.lower():
+                whole = json.dumps(loaded, ensure_ascii=False).encode(errors="replace")
+                loaded = json.loads(whole)
+            return loaded
         except (json.JSONDecodeError, TypeError):
             return value
 
@@ -138,29 +178,26 @@ class GraphStore:
         if isinstance(node_type, str):
             node_type = NodeType(node_type)
 
-        node_id = str(uuid4())
-        now = datetime.now().isoformat()
+        # Checked before it is kept: a stored row that breaks this model would
+        # stop every later load or save.
+        node = Node(
+            name=name, node_type=node_type, description=description, metadata=metadata or {}
+        )
+        self.check_text(node.name, node.description)
         row = {
-            "id": node_id,
-            "name": name,
-            "node_type": node_type.value,
-            "description": description,
-            "metadata": self._serialize_json(metadata or {}),
-            "created_at": now,
+            "id": node.id,
+            "name": node.name,
+            "node_type": node.node_type.value,
+            "description": node.description,
+            "metadata": self._serialize_json(node.metadata),
+            "created_at": node.created_at,
         }
         self.nodes_df = pd.concat(
             [self.nodes_df, pd.DataFrame([row])], ignore_index=True
         )
         self.unsaved = True
         self.revision += 1
-        return Node(
-            id=node_id,
-            name=name,
-            node_type=node_type,
-            description=description,
-            metadata=metadata or {},
-            created_at=now,
-        )
+        return node
 
     def get_node(self, node_id: str) -> Optional[Node]:
         """Get a node by its ID. Returns None if not found."""
@@ -202,7 +239,7 @@ class GraphStore:
         if self.nodes_df.empty:
             return []
 
-        mask = self.nodes_df["name"].str.contains(query, case=False, na=False)
+        mask = self.nodes_df["name"].str.contains(query, case=False, na=False, regex=False)
 
         if node_type is not None:
             type_val = node_type.value if isinstance(node_type, NodeType) else node_type
@@ -232,28 +269,8 @@ class GraphStore:
         if isinstance(source, str):
             source = EdgeSource(source)
 
-        edge_id = str(uuid4())
         now = datetime.now().isoformat()
-        row = {
-            "id": edge_id,
-            "source_id": source_id,
-            "target_id": target_id,
-            "edge_type": edge_type.value,
-            "weight": weight,
-            "confidence": confidence,
-            "source": source.value,
-            "evidence": self._serialize_json(evidence or []),
-            "metadata": self._serialize_json(metadata or {}),
-            "valid_from": now,
-            "valid_to": None,
-            "created_at": now,
-        }
-        self.edges_df = pd.concat(
-            [self.edges_df, pd.DataFrame([row])], ignore_index=True
-        )
-        self.revision += 1
-        return Edge(
-            id=edge_id,
+        edge = Edge(  # checked before it is kept, as in add_node
             source_id=source_id,
             target_id=target_id,
             edge_type=edge_type,
@@ -266,6 +283,25 @@ class GraphStore:
             valid_to=None,
             created_at=now,
         )
+        row = {
+            "id": edge.id,
+            "source_id": edge.source_id,
+            "target_id": edge.target_id,
+            "edge_type": edge.edge_type.value,
+            "weight": edge.weight,
+            "confidence": edge.confidence,
+            "source": edge.source.value,
+            "evidence": self._serialize_json(edge.evidence),
+            "metadata": self._serialize_json(edge.metadata),
+            "valid_from": now,
+            "valid_to": None,
+            "created_at": now,
+        }
+        self.edges_df = pd.concat(
+            [self.edges_df, pd.DataFrame([row])], ignore_index=True
+        )
+        self.revision += 1
+        return edge
 
     def get_edge(self, edge_id: str) -> Optional[Edge]:
         """Get an edge by its ID. Returns None if not found."""
@@ -281,13 +317,21 @@ class GraphStore:
         if not mask.any():
             return None
 
-        for key, value in fields.items():
+        # The whole edge is checked before any of it is changed.
+        changed = Edge.model_validate(
+            {**self._row_to_edge(self.edges_df[mask].iloc[0]).model_dump(), **fields}
+        )
+        values = {}
+        for key in fields:
+            value = getattr(changed, key)
             if key in ("evidence", "metadata"):
                 value = self._serialize_json(value)
             if key == "edge_type" and isinstance(value, EdgeType):
                 value = value.value
             if key == "source" and isinstance(value, EdgeSource):
                 value = value.value
+            values[key] = value
+        for key, value in values.items():
             self.edges_df.loc[mask, key] = value
 
         self.revision += 1

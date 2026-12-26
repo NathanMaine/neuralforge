@@ -160,14 +160,14 @@ def test_auto_capture_stores_no_personal_data_in_title_or_source():
 
 
 @pytest.mark.asyncio
-async def test_a_blog_title_is_stored_without_personal_data():
+async def test_a_blog_title_is_stored_without_personal_data(nothing_stored):
     store = AsyncMock(return_value=1)
     url = "https://example.com/posts/1700000000"
     article = {"title": "Ask a.b@example.org", "text": "Words. " * 50}
     with patch.object(blog_scraper, "discover_articles", return_value=[url]), \
          patch.object(blog_scraper, "extract_article", return_value=article), \
          patch.object(blog_scraper, "ingest_chunks", store), \
-         patch.object(blog_scraper, "_seen_hashes", set()), \
+         patch.object(blog_scraper, "_seen_hashes", {}), \
          patch.object(blog_scraper, "SCRAPE_REQUEST_DELAY", 0):
         await blog_scraper.scrape_blog({"url": "https://example.com", "name": "x", "creator": "c"})
 
@@ -182,8 +182,8 @@ async def test_a_model_server_error_body_is_not_logged(caplog):
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(refuse))
     with patch.object(nim_client.httpx, "AsyncClient", return_value=client), \
-         caplog.at_level(logging.DEBUG):
-        assert await nim_client.chat_completion([{"role": "user", "content": "q"}]) is None
+         caplog.at_level(logging.DEBUG), pytest.raises(nim_client.ModelRefused):
+        await nim_client.chat_completion([{"role": "user", "content": "q"}])
 
     assert "secret question" not in caplog.text and "400" in caplog.text
 

@@ -52,9 +52,9 @@ class TestBootstrapGraph:
 
         assert result["concepts_created"] == 20
         # Verify a few known concepts
-        assert engine.get_concept("machine learning") is not None
-        assert engine.get_concept("cybersecurity") is not None
-        assert engine.get_concept("data privacy") is not None
+        assert engine.store.get_node_by_name("machine learning") is not None
+        assert engine.store.get_node_by_name("cybersecurity") is not None
+        assert engine.store.get_node_by_name("data privacy") is not None
 
     @patch("forge.graph.bootstrap.qdrant_client.get_all_expert_names")
     def test_skips_non_empty_graph(self, mock_names, engine):
@@ -134,6 +134,6 @@ class TestBootstrapGraph:
         bootstrap_graph(engine)
 
         for concept_name in DEFAULT_CONCEPTS:
-            assert engine.get_concept(concept_name) is not None, (
+            assert engine.store.get_node_by_name(concept_name) is not None, (
                 f"Missing concept: {concept_name}"
             )

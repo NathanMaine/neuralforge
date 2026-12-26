@@ -5,7 +5,7 @@ scheduled background task.
 """
 import logging
 
-from forge.ingest.blog_scraper import load_sources, scrape_blog
+from forge.ingest.blog_scraper import SourcesUnreadable, load_sources, scrape_blog
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +20,12 @@ async def run_scrape() -> dict:
         ``total_ingested``, ``total_failed`` (articles not stored), and
         ``errors`` counts.
     """
-    sources = load_sources()
+    errors = 0
+    try:
+        sources = load_sources()
+    except SourcesUnreadable as exc:
+        logger.error("No source will be scraped: %s", exc)
+        sources, errors = [], 1
     if not sources:
         logger.info("No blog sources configured, skipping scrape")
         return {
@@ -28,14 +33,13 @@ async def run_scrape() -> dict:
             "total_discovered": 0,
             "total_ingested": 0,
             "total_failed": 0,
-            "errors": 0,
+            "errors": errors,
         }
 
     sources_processed = 0
     total_discovered = 0
     total_ingested = 0
     total_failed = 0
-    errors = 0
 
     for source in sources:
         try:
@@ -51,11 +55,7 @@ async def run_scrape() -> dict:
                 result.get("ingested", 0),
             )
         except Exception as exc:
-            logger.exception(
-                "Error scraping %s: %s",
-                source.get("name", source.get("url")),
-                exc,
-            )
+            logger.exception("Error scraping %s: %s", source, exc)
             errors += 1
 
     summary = {

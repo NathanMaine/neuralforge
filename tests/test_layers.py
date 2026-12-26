@@ -197,33 +197,43 @@ class TestGetContextLayer2:
     @pytest.mark.asyncio
     async def test_compression_applied(self):
         chunks = _make_chunks(1, expert="Alice")
-        chunks[0]["text"] = "It is important to note that basically this is a test."
+        chunks[0]["text"] = "Information   that is\n\n\n\nbasically processed."
         search = AsyncMock(return_value=chunks)
         ctx = await get_context("ML", max_layer=2, search_fn=search, compress_chunks=True)
-        # Filler words should be removed
-        assert "important to note" not in ctx.layer_2
+        # Spacing is trimmed; every word is still there.
+        assert "> Information that is\n\n> basically processed." in ctx.layer_2
+
+    @pytest.mark.asyncio
+    async def test_repeated_sentences_reach_the_model(self):
+        chunks = _make_chunks(1, expert="Alice")
+        chunks[0]["text"] = "Notify the agency. Notify the agency."
+        ctx = await get_context("ML", max_layer=2, search_fn=AsyncMock(return_value=chunks))
+        assert "Notify the agency. Notify the agency." in ctx.layer_2
+
+    @pytest.mark.asyncio
+    async def test_a_cut_code_block_does_not_spoil_the_next_passage(self):
+        # Passages are cut by length, so one can end inside a code block.
+        chunks = _make_chunks(2, expert="Alice")
+        chunks[0]["text"] = "Example:\n```\nfirst half"
+        chunks[1]["text"] = "```\nif x:\n    run()\n```"
+        ctx = await get_context("ML", max_layer=2, search_fn=AsyncMock(return_value=chunks))
+        assert "> if x:\n>     run()" in ctx.layer_2
 
     @pytest.mark.asyncio
     async def test_compression_disabled(self):
         chunks = _make_chunks(1, expert="Alice")
-        chunks[0]["text"] = "It is important to note that this is a test."
+        chunks[0]["text"] = "Access      control."
         search = AsyncMock(return_value=chunks)
         ctx = await get_context(
             "ML", max_layer=2, search_fn=search, compress_chunks=False
         )
-        assert "important to note" in ctx.layer_2
+        assert "Access      control." in ctx.layer_2
 
     @pytest.mark.asyncio
     async def test_expert_filter_passed_to_search(self):
         search = AsyncMock(return_value=[])
         await get_context("ML", max_layer=2, search_fn=search, expert_filter="Alice")
         search.assert_called_once_with("ML", limit=10, expert="Alice")
-
-    @pytest.mark.asyncio
-    async def test_search_fn_exception_handled(self):
-        search = AsyncMock(side_effect=RuntimeError("search failed"))
-        ctx = await get_context("ML", max_layer=2, search_fn=search)
-        assert ctx.layer_2 == ""
 
     @pytest.mark.asyncio
     async def test_empty_search_results(self):
@@ -266,12 +276,6 @@ class TestGetContextLayer3:
         ctx = await get_context("ML", max_layer=3, deep_search_fn=deep)
         # Layer 3 should NOT compress
         assert "important to note" in ctx.layer_3
-
-    @pytest.mark.asyncio
-    async def test_deep_search_exception_handled(self):
-        deep = AsyncMock(side_effect=RuntimeError("deep failed"))
-        ctx = await get_context("ML", max_layer=3, deep_search_fn=deep)
-        assert ctx.layer_3 == ""
 
     @pytest.mark.asyncio
     async def test_deep_search_experts_captured(self):
@@ -341,6 +345,53 @@ class TestFullPipeline:
 
 
 # ===================================================================
+# get_context -- what the passages get of the budget
+# ===================================================================
+
+def _full_passages(count):
+    """Passages the size the chunker makes, each ending in its own marker."""
+    return [{"text": "control " * 60 + f"end-{n:02d}", "expert": "NIST",
+             "title": "NIST.SP.800-171r3.pdf", "score": 0.9 - n / 1000}
+            for n in range(count)]
+
+
+class TestPassageBudget:
+    @pytest.mark.asyncio
+    async def test_unused_shares_go_to_the_passages(self):
+        # No graph notes and no deep search: nothing may be held back for them.
+        search = AsyncMock(return_value=_full_passages(10))
+        ctx = await get_context("q", max_tokens=2000, search_fn=search)
+        assert "end-09" in ctx.layer_2
+        assert ctx.total_tokens <= 2000
+
+    @pytest.mark.asyncio
+    async def test_nearly_the_whole_budget_can_be_passages(self):
+        # Fourteen need more than is left if either absent share is held back.
+        search = AsyncMock(return_value=_full_passages(14))
+        ctx = await get_context("q", max_tokens=2010, search_fn=search)
+        assert "end-13" in ctx.layer_2
+
+    @pytest.mark.asyncio
+    async def test_passages_make_room_for_graph_context(self):
+        graph = MagicMock()
+        graph.expert_authority.return_value = []
+        graph.find_contradictions.return_value = [MagicMock(explanation="x " * 600)] * 3
+        search = AsyncMock(return_value=_full_passages(40))
+        ctx = await get_context("q", max_tokens=2000, search_fn=search, graph_engine=graph)
+        assert ctx.layer_1 and ctx.layer_2
+        assert ctx.total_tokens <= 2000
+
+    @pytest.mark.asyncio
+    async def test_deep_search_keeps_its_share(self):
+        search = AsyncMock(return_value=_full_passages(40))
+        deep = AsyncMock(return_value=_full_passages(40))
+        ctx = await get_context("q", max_tokens=2000, search_fn=search,
+                                deep_search_fn=deep)
+        assert "end-00" in ctx.layer_3
+        assert ctx.total_tokens <= 2000
+
+
+# ===================================================================
 # Internal helpers
 # ===================================================================
 
@@ -351,10 +402,7 @@ class TestFormatChunks:
         chunks = [{"expert": "Alice", "title": "ML Guide", "text": "Content", "score": 0.95}]
         formatted = _format_chunks(chunks)
         assert len(formatted) == 1
-        assert "[Alice]" in formatted[0]
-        assert "ML Guide" in formatted[0]
-        assert "0.950" in formatted[0]
-        assert "Content" in formatted[0]
+        assert formatted[0] == '<passage source="Alice" title="ML Guide">\n> Content\n</passage>'
 
     def test_format_empty_chunks(self):
         assert _format_chunks([]) == []
@@ -362,7 +410,7 @@ class TestFormatChunks:
     def test_format_chunk_without_title(self):
         chunks = [{"expert": "Bob", "title": "", "text": "Data", "score": 0.5}]
         formatted = _format_chunks(chunks)
-        assert "[Bob]" in formatted[0]
+        assert formatted[0].startswith('<passage source="Bob">\n')
 
 
 class TestBuildGraphContext:

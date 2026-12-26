@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch, mock_open
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from forge.ingest.blog_scraper import (
     _discover_sitemap,
@@ -160,7 +160,7 @@ def test_a_sitemap_index_named_twice_is_still_expanded(monkeypatch):
 
 def test_an_address_too_long_for_a_sitemap_is_not_kept(monkeypatch):
     # Otherwise the limits on how many addresses are kept do not bound memory.
-    longest = f"{_BASE}/".ljust(2047, "a")
+    longest = f"{_BASE}/".ljust(1999, "a")
     too_long = longest + "a"
     _site(monkeypatch, {
         f"{_BASE}/sitemap.xml": f"<loc>{too_long}</loc><loc>{_BASE}/sitemap-1.xml</loc>",
@@ -272,7 +272,7 @@ def test_crawling_keeps_a_bounded_number_of_addresses(monkeypatch, caplog):
 
 
 def test_feeds_and_links_drop_addresses_too_long_to_be_real(monkeypatch):
-    longest = f"{_BASE}/blog/".ljust(2047, "a")
+    longest = f"{_BASE}/blog/".ljust(1999, "a")
     too_long = longest + "a"
     _site(monkeypatch, {
         f"{_BASE}/feed": f'<link>{too_long}</link><link href="{too_long}"/><link>{longest}</link>',
@@ -531,6 +531,7 @@ class TestExtractArticle:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("nothing_stored")
 class TestScrapeBlog:
     """Tests for scrape_blog."""
 
@@ -612,28 +613,6 @@ class TestScrapeBlog:
             assert "alice@example.com" not in chunk
             assert "555-123-4567" not in chunk
 
-    @pytest.mark.asyncio
-    @patch("forge.ingest.blog_scraper.ingest_chunks", new_callable=AsyncMock, return_value=2)
-    @patch("forge.ingest.blog_scraper.extract_article")
-    @patch("forge.ingest.blog_scraper.discover_articles")
-    @patch("forge.ingest.blog_scraper.asyncio.sleep", new_callable=AsyncMock)
-    async def test_dedup_by_content_hash(self, mock_sleep, mock_discover, mock_extract, mock_ingest):
-        """Duplicate content is skipped via content hash."""
-        same_text = "Identical article content. " * 20
-        mock_discover.return_value = ["https://a.com/1", "https://a.com/2"]
-        mock_extract.return_value = {
-            "url": "https://a.com/1",
-            "title": "Post",
-            "text": same_text,
-            "extracted_at": "2024-01-01",
-        }
-
-        source = {"url": "https://a.com", "name": "Dup Blog", "creator": "alice"}
-        result = await scrape_blog(source)
-
-        assert result["extracted"] == 1
-        assert result["skipped"] == 1
-
 
 # ---------------------------------------------------------------------------
 # Source management
@@ -643,36 +622,14 @@ class TestScrapeBlog:
 class TestSourceManagement:
     """Tests for load_sources and add_source."""
 
-    @patch("forge.ingest.blog_scraper._SOURCES_PATH")
-    def test_load_empty_sources(self, mock_path):
-        """Empty sources.json returns empty list."""
-        mock_path.exists.return_value = True
-        with patch("builtins.open", mock_open(read_data="[]")):
-            sources = load_sources()
-        assert sources == []
-
-    @patch("forge.ingest.blog_scraper._SOURCES_PATH")
-    def test_load_missing_file(self, mock_path):
-        """Missing file returns empty list."""
-        mock_path.exists.return_value = False
-        sources = load_sources()
-        assert sources == []
-
-    @patch("forge.ingest.blog_scraper._SOURCES_PATH")
-    def test_load_invalid_json(self, mock_path):
-        """Invalid JSON returns empty list."""
-        mock_path.exists.return_value = True
-        with patch("builtins.open", mock_open(read_data="not json")):
-            sources = load_sources()
-        assert sources == []
-
-    @patch("forge.ingest.blog_scraper._SOURCES_PATH")
-    def test_load_non_list_json(self, mock_path):
-        """Non-list JSON returns empty list."""
-        mock_path.exists.return_value = True
-        with patch("builtins.open", mock_open(read_data='{"key": "value"}')):
-            sources = load_sources()
-        assert sources == []
+    @pytest.mark.parametrize("content", ["[]", None], ids=["empty", "missing"])
+    def test_no_sources_is_an_empty_list(self, tmp_path, content):
+        sources_file = tmp_path / "sources.json"
+        if content is not None:
+            sources_file.write_text(content)
+        with patch("forge.ingest.blog_scraper._SOURCES_PATH", sources_file), \
+             patch("forge.ingest.blog_scraper._OLD_SOURCES_PATH", tmp_path / "none.json"):
+            assert load_sources() == []
 
     def test_add_source(self, tmp_path):
         """add_source appends to sources.json."""

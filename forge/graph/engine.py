@@ -3,6 +3,7 @@
 Uses cuGraph when it can run on a GPU, falls back to networkx otherwise.
 """
 import logging
+import re
 import time
 from collections import deque
 from datetime import datetime
@@ -55,6 +56,40 @@ if HAS_CUGRAPH:
 _DEFAULT_RELOAD_INTERVAL = 300
 
 
+def _terms(text: str) -> str:
+    """Lower-case words and marks, spaced so that only whole ones can match."""
+    return f" {' '.join(re.findall(r'\w+|[^\w\s]', text.lower()))} "
+
+
+def _topic_matcher(topic: str):
+    """A test for text that contains *topic*, or that *topic* names in full.
+
+    The first finds nodes by part of a name. The second lets a whole question
+    find what it mentions.
+    """
+    needle, terms = topic.lower(), _terms(topic)
+
+    def matches(text: str) -> bool:
+        return needle in text.lower() or (bool(text.strip()) and _terms(text) in terms)
+
+    return matches
+
+
+def _describe(edge: Edge, names: dict[str, str]) -> str:
+    """The edge in words: who, how, and what discovery recorded about it."""
+    verb = edge.edge_type.value.replace("_", " ")
+    if edge.edge_type == EdgeType.incompatible_with:
+        verb = f"is {verb}"
+    text = (f"{names.get(edge.source_id, edge.source_id)} {verb} "
+            f"{names.get(edge.target_id, edge.target_id)}")
+    metadata = edge.metadata or {}
+    if metadata.get("topic"):
+        text += f" on {metadata['topic']}"
+    if metadata.get("summary"):
+        text += f": {metadata['summary']}"
+    return text
+
+
 class GraphEngine:
     """High-level graph engine with cuGraph acceleration and networkx fallback.
 
@@ -67,8 +102,7 @@ class GraphEngine:
         self.store = store
         self._graph = None
         self._edges = None  # the edges the cuGraph graph was built from
-        self._pending_nodes: list[dict] = []
-        self._pending_edges: list[dict] = []
+        self._scores: Optional[dict[str, float]] = None  # PageRank of the loaded graph
         self._last_reload: float = 0
         self._loaded_revision: Optional[int] = None
         self._reload_interval = reload_interval
@@ -83,10 +117,9 @@ class GraphEngine:
             self._load_cugraph()
         else:
             self._load_networkx()
+        self._scores = None
         self._last_reload = time.time()
         self._loaded_revision = self.store.revision
-        self._pending_nodes.clear()
-        self._pending_edges.clear()
 
     def _load_networkx(self) -> None:
         """Build a networkx DiGraph from the store."""
@@ -126,41 +159,17 @@ class GraphEngine:
                 or time.time() - self._last_reload >= self._reload_interval):
             self.load()
 
-    def force_reload(self) -> None:
-        """Force an immediate reload of the graph from the store."""
-        self.load()
-
     # ------------------------------------------------------------------
-    # Mutations (buffered through the store)
+    # Mutations
     # ------------------------------------------------------------------
 
     def add_node(self, **kwargs) -> Node:
-        """Add a node via the store and mark graph as needing reload."""
-        node = self.store.add_node(**kwargs)
-        self._pending_nodes.append({"id": node.id})
-        # If we have a networkx graph, update it incrementally
-        if self._graph is not None and not HAS_CUGRAPH:
-            self._graph.add_node(
-                node.id, name=node.name, node_type=node.node_type.value
-            )
-        return node
+        """Add a node via the store. The next query rebuilds the graph."""
+        return self.store.add_node(**kwargs)
 
     def add_edge(self, **kwargs) -> Edge:
-        """Add an edge via the store and mark graph as needing reload."""
-        edge = self.store.add_edge(**kwargs)
-        self._pending_edges.append({"id": edge.id})
-        # Incremental update for networkx
-        if self._graph is not None and not HAS_CUGRAPH:
-            self._graph.add_edge(
-                edge.source_id,
-                edge.target_id,
-                edge_id=edge.id,
-                edge_type=edge.edge_type.value,
-                weight=edge.weight,
-                valid_from=edge.valid_from,
-                valid_to=edge.valid_to,
-            )
-        return edge
+        """Add an edge via the store. The next query rebuilds the graph."""
+        return self.store.add_edge(**kwargs)
 
     # ------------------------------------------------------------------
     # Queries
@@ -225,22 +234,17 @@ class GraphEngine:
             depth=max_depth_reached,
         )
 
-    def pagerank(self, personalization: Optional[dict[str, float]] = None) -> dict[str, float]:
-        """Compute PageRank scores for all nodes.
-
-        Args:
-            personalization: Optional mapping of node IDs to personalization weights.
-
-        Returns:
-            Mapping of node ID to PageRank score.
-        """
+    def pagerank(self) -> dict[str, float]:
+        """PageRank score of every node by ID, worked out once per loaded graph."""
         self._maybe_reload()
-        if HAS_CUGRAPH:
-            return self._cugraph_pagerank()
-
-        if self._graph is None or self._graph.number_of_nodes() == 0:
-            return {}
-        return nx.pagerank(self._graph, personalization=personalization)
+        if self._scores is None:
+            if HAS_CUGRAPH:
+                self._scores = self._cugraph_pagerank()
+            elif self._graph is None or self._graph.number_of_nodes() == 0:
+                self._scores = {}
+            else:
+                self._scores = nx.pagerank(self._graph)
+        return self._scores
 
     def _cugraph_pagerank(self) -> dict[str, float]:
         """PageRank on the GPU, with the nodes that have no edges added back.
@@ -327,124 +331,83 @@ class GraphEngine:
         except (nx.NetworkXNoPath, nx.NodeNotFound):
             return []
 
-    def _matches_topic(self, edge: Edge, topic: Optional[str]) -> bool:
-        """True if *topic* names an endpoint or what discovery recorded on the edge."""
-        if not topic:
-            return True
-        needle = topic.lower()
-        texts = [
-            node.name for node in
-            (self.store.get_node(edge.source_id), self.store.get_node(edge.target_id))
-            if node
-        ]
-        metadata = edge.metadata or {}
-        texts += [str(metadata.get(key, "")) for key in ("topic", "summary")]
-        return any(needle in text.lower() for text in texts)
+    def _names(self) -> dict[str, str]:
+        """Every node's name by ID, for reading many edges in one pass."""
+        return dict(zip(self.store.nodes_df["id"], self.store.nodes_df["name"]))
+
+    def _about(self, edge: Edge, matches, names: dict[str, str]) -> bool:
+        """True if *matches* accepts an endpoint or what discovery recorded."""
+        texts = [names.get(edge.source_id, ""), names.get(edge.target_id, "")]
+        texts += [str((edge.metadata or {}).get(key, "")) for key in ("topic", "summary")]
+        return any(map(matches, texts))
 
     def find_contradictions(self, topic: Optional[str] = None) -> list[Contradiction]:
-        """Find contradicting edges in the graph.
+        """Find contradicting edges, optionally about *topic*, a term or a question.
 
-        Contradictions are pairs of edges where one is ``contradicts`` or
-        ``incompatible_with`` and the other is ``agrees_with`` between nodes
-        that share a common neighbor.  Standalone contradiction edges are also
-        reported.
+        Each ``contradicts`` or ``incompatible_with`` edge is paired with every
+        ``agrees_with`` edge between the same two nodes, or with itself if there
+        is none.
         """
         self._maybe_reload()
-        contradictions: list[Contradiction] = []
-
         edges = self.store.current_edges()
         if edges.empty:
-            return contradictions
+            return []
 
-        contra_types = {
-            EdgeType.contradicts.value,
-            EdgeType.incompatible_with.value,
-        }
-        agree_types = {
-            EdgeType.agrees_with.value,
-        }
+        names = self._names()
+        matches = _topic_matcher(topic or "")
+        agreements: dict[frozenset, list[Edge]] = {}
+        for _, row in edges[edges["edge_type"] == EdgeType.agrees_with.value].iterrows():
+            edge = self.store._row_to_edge(row)
+            agreements.setdefault(frozenset((edge.source_id, edge.target_id)), []).append(edge)
 
-        contra_edges = edges[edges["edge_type"].isin(contra_types)]
-        agree_edges = edges[edges["edge_type"].isin(agree_types)]
-
-        # Pair contradiction edges with agreement edges on shared nodes
-        for _, c_row in contra_edges.iterrows():
-            c_edge = self.store._row_to_edge(c_row)
-            if not self._matches_topic(c_edge, topic):
+        contradictions: list[Contradiction] = []
+        kinds = (EdgeType.contradicts.value, EdgeType.incompatible_with.value)
+        for _, row in edges[edges["edge_type"].isin(kinds)].iterrows():
+            edge = self.store._row_to_edge(row)
+            if not self._about(edge, matches, names):
                 continue
-
-            for _, a_row in agree_edges.iterrows():
-                a_edge = self.store._row_to_edge(a_row)
-                nodes_involved = {c_edge.source_id, c_edge.target_id}
-                if a_edge.source_id in nodes_involved or a_edge.target_id in nodes_involved:
-                    contradictions.append(
-                        Contradiction(
-                            edge_a=c_edge,
-                            edge_b=a_edge,
-                            topic=topic or "",
-                            explanation=(
-                                f"Contradiction between {c_edge.edge_type.value} and "
-                                f"{a_edge.edge_type.value}"
-                            ),
-                        )
-                    )
-
-        # Report standalone contradiction edges when no pairs found
-        if not contradictions:
-            for _, c_row in contra_edges.iterrows():
-                c_edge = self.store._row_to_edge(c_row)
-                if not self._matches_topic(c_edge, topic):
-                    continue
-                contradictions.append(
-                    Contradiction(
-                        edge_a=c_edge,
-                        edge_b=c_edge,
-                        topic=topic or "",
-                        explanation=f"Explicit {c_edge.edge_type.value} relationship",
-                    )
-                )
-
+            for other in agreements.get(frozenset((edge.source_id, edge.target_id)), [edge]):
+                contradictions.append(Contradiction(
+                    edge_a=edge,
+                    edge_b=other,
+                    topic=topic or "",
+                    explanation=_describe(edge, names),
+                ))
         return contradictions
 
     def expert_authority(self, topic: str) -> list[ExpertRanking]:
-        """Rank experts by authority on a topic.
+        """Rank experts by authority on *topic*, a term or a whole question.
 
-        Authority is based on the number of edges connecting an expert node
-        to concept nodes whose name matches the topic, weighted by PageRank.
+        The score is an expert's PageRank times the number of current edges that
+        link them to a node the topic names, other than an expert.
         """
         self._maybe_reload()
-        rankings: list[ExpertRanking] = []
+        matches = _topic_matcher(topic)
+        names = self._names()
+        experts = set(self.store.nodes_df.loc[
+            self.store.nodes_df["node_type"] == NodeType.expert.value, "id"])
+        named = {node for node, name in names.items() if node not in experts and matches(name)}
 
-        experts = self.store.get_nodes_by_type(NodeType.expert)
-        if not experts:
-            return rankings
+        counts: dict[str, int] = {}
+        edges = self.store.current_edges()
+        for source, target in zip(edges["source_id"], edges["target_id"]):
+            for expert, other in ((source, target), (target, source)):
+                if expert in experts and other in named:
+                    counts[expert] = counts.get(expert, 0) + 1
+        if not counts:
+            return []
 
-        pr_scores = self.pagerank()
-        now = datetime.now().isoformat()
-
-        for expert in experts:
-            edges = self.store.get_edges_for_node(expert.id, as_of=now)
-            topic_edge_count = 0
-            for edge in edges:
-                other_id = (
-                    edge.target_id if edge.source_id == expert.id else edge.source_id
-                )
-                other_node = self.store.get_node(other_id)
-                if other_node and topic.lower() in other_node.name.lower():
-                    topic_edge_count += 1
-
-            if topic_edge_count > 0:
-                score = pr_scores.get(expert.id, 0.0) * topic_edge_count
-                rankings.append(
-                    ExpertRanking(
-                        expert_id=expert.id,
-                        expert_name=expert.name,
-                        topic=topic,
-                        score=score,
-                        edge_count=topic_edge_count,
-                    )
-                )
-
+        scores = self.pagerank()
+        rankings = [
+            ExpertRanking(
+                expert_id=expert,
+                expert_name=names[expert],
+                topic=topic,
+                score=scores.get(expert, 0.0) * count,
+                edge_count=count,
+            )
+            for expert, count in counts.items()
+        ]
         rankings.sort(key=lambda r: r.score, reverse=True)
         return rankings
 
@@ -463,58 +426,13 @@ class GraphEngine:
             return []
 
         mask = self.store.edges_df["created_at"] >= date
+        names, matches = self._names(), _topic_matcher(topic or "")
         results = []
         for _, row in self.store.edges_df[mask].iterrows():
             edge = self.store._row_to_edge(row)
-            if not self._matches_topic(edge, topic):
-                continue
-            results.append(edge)
+            if self._about(edge, matches, names):
+                results.append(edge)
         return results
-
-    def get_graph_as_of(self, date: str):
-        """Rebuild the graph with only edges valid at the given date.
-
-        Filters edges where ``valid_from <= date`` and (``valid_to`` is null
-        or ``valid_to >= date``), then rebuilds the in-memory graph.
-
-        Returns:
-            The engine instance (for chaining).
-        """
-        if self.store.edges_df.empty:
-            if not HAS_CUGRAPH:
-                self._graph = nx.DiGraph()
-            else:  # pragma: no cover
-                self._graph = None
-            return self
-
-        mask = self.store.edges_df["valid_from"] <= date
-        mask = mask & (
-            self.store.edges_df["valid_to"].isna()
-            | (self.store.edges_df["valid_to"] >= date)
-        )
-
-        if HAS_CUGRAPH:
-            self._use_edges(self.store.edges_df[mask])
-        else:
-            g = nx.DiGraph()
-            for _, row in self.store.nodes_df.iterrows():
-                g.add_node(row["id"], name=row["name"], node_type=row["node_type"])
-            for _, row in self.store.edges_df[mask].iterrows():
-                g.add_edge(
-                    row["source_id"],
-                    row["target_id"],
-                    edge_id=row["id"],
-                    edge_type=row["edge_type"],
-                    weight=float(row.get("weight", 1.0)),
-                    valid_from=row.get("valid_from"),
-                    valid_to=row.get("valid_to"),
-                )
-            self._graph = g
-
-        # Keep this view for the queries chained onto it.
-        self._loaded_revision = self.store.revision
-        self._last_reload = time.time()
-        return self
 
     # ------------------------------------------------------------------
     # Domain-specific convenience methods
@@ -553,17 +471,6 @@ class GraphEngine:
             node_type=NodeType.concept,
             metadata=metadata if metadata else None,
         )
-
-    def get_concept(self, name: str) -> Optional[Node]:
-        """Get a concept node by name."""
-        node = self.store.get_node_by_name(name)
-        if node is not None and node.node_type == NodeType.concept:
-            return node
-        return None
-
-    def get_all_concepts(self) -> list[Node]:
-        """Return all concept nodes."""
-        return self.store.get_nodes_by_type(NodeType.concept)
 
     def add_relationship(
         self,
@@ -608,14 +515,3 @@ class GraphEngine:
     def is_empty(self) -> bool:
         """Check if the graph has no nodes."""
         return self.node_count() == 0
-
-    def clear(self) -> None:
-        """Clear the entire graph (in-memory only)."""
-        import pandas as pd
-        from forge.graph.store import _NODE_COLUMNS, _EDGE_COLUMNS
-        self.store.nodes_df = pd.DataFrame(columns=_NODE_COLUMNS)
-        self.store.edges_df = pd.DataFrame(columns=_EDGE_COLUMNS)
-        if not HAS_CUGRAPH:
-            self._graph = nx.DiGraph()
-        else:  # pragma: no cover
-            self._graph = None

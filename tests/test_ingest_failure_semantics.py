@@ -77,6 +77,7 @@ class TestNothingStoredIsAnError:
         assert body["failed"] == body["chunks"] - 1 > 0
 
 
+@pytest.mark.usefixtures("nothing_stored")
 class TestBlogRetry:
     @pytest.fixture(autouse=True)
     def clear_seen_hashes(self):

@@ -154,8 +154,8 @@ def test_blank_lines_do_not_stall_conversation_format_detection(text):
 
 
 def test_an_indented_speaker_is_still_recognised():
-    assert conversation_miner.detect_format("\n\n   Human: hello") == "claude"
-    assert conversation_miner.detect_format("\n\t User : hello") == "chatgpt"
+    assert conversation_miner.detect_format("\n\n   Human: hello\n Assistant: hi") == "claude"
+    assert conversation_miner.detect_format("\n\t User : hello\n\tGPT : hi") == "chatgpt"
 
 
 @pytest.mark.asyncio

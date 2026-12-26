@@ -1,6 +1,7 @@
 """The guardrails must actually block, mask and warn, using the real NeMo library."""
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -115,6 +116,31 @@ async def test_unreachable_judge_fails_closed(monkeypatch):
         await GuardrailsEngine().check_input("hello")
 
 
+@pytest.mark.asyncio
+async def test_a_judge_that_never_answers_fails_at_the_deadline(monkeypatch):
+    # The model library waits 10 minutes and tries three times by default.
+    released = threading.Event()
+
+    class _Silent(_FakeModel):
+        def do_POST(self):
+            released.wait(5)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Silent)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(config, "NIM_URL", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setattr(config, "GUARDRAILS_ENABLED", True)
+    monkeypatch.setattr(config, "NIM_TIMEOUT", 0.3)
+    engine = GuardrailsEngine()
+    started = time.monotonic()
+    try:
+        with pytest.raises(BackendUnavailable):
+            await engine.check_input("hello")
+        assert time.monotonic() - started < 3
+    finally:
+        released.set()
+        server.shutdown()
+
+
 @pytest.mark.parametrize("answer", [
     "According to Ada Lovelace, graphs rank experts.",
     "According to Ada, graphs rank experts.",
@@ -137,6 +163,30 @@ async def test_unknown_expert_gets_a_caution(engine, answer):
     result = await engine.check_output("q", answer)
     assert result["response"].startswith(answer)
     assert "could not verify" in result["response"]
+
+
+@pytest.mark.parametrize("answer", [
+    # Headings, documents and organisations that real answers were flagged for.
+    "This changed in the CMMC Final Rule.\nAs NIST states, purge the drive.",
+    "### Ongoing Authorization\n\nNIST recommends a strategy first.",
+    "According to DoDI 5200.48, mark the first page.",
+    "The DoD CIO Memo states the date.",
+    "NIST SP 800-171A Volume II states the levels.",
+])
+@pytest.mark.asyncio
+async def test_headings_and_organisations_are_not_people(engine, answer):
+    assert (await engine.check_output("q", answer))["response"] == answer
+
+
+@pytest.mark.asyncio
+async def test_a_name_in_the_retrieved_passages_is_not_unverified(engine):
+    answer = "The Hashing Guide states that SHA-256 is used. Grace Hopper argues for it."
+    supported = await engine.check_output(
+        "q", answer, passages="CMMC Hashing Guide, reviewed by Grace\nHopper")
+    assert supported["response"] == answer
+
+    invented = await engine.check_output("q", answer, passages="CMMC Hashing Guide")
+    assert "could not verify" in invented["response"]
 
 
 class TestProxy:
@@ -175,6 +225,23 @@ class TestProxy:
         assert response.headers["content-type"].startswith("text/event-stream")
         assert "could not verify" in response.text
         assert response.text.endswith("data: [DONE]\n\n")
+
+    def test_the_answer_is_checked_against_the_passages_the_model_was_given(self, client):
+        model = AsyncMock(side_effect=lambda *a, **k: json.loads(json.dumps(self.ANSWER)))
+        hit = {"score": 0.9, "expert": "Ada", "title": "T", "text": "Zed Quux wrote this."}
+        with patch("forge.core.nim_client.chat_completion", model), \
+             patch("forge.core.qdrant_client.search_vectors", return_value=[hit]):
+            response = self._post(client, "Is that so?")
+        assert "could not verify" not in response.text
+
+    @pytest.mark.parametrize("kind", ["json_object", "json_schema"])
+    def test_a_caution_does_not_break_an_answer_that_must_be_json(self, client, kind):
+        content = json.dumps({"answer": "According to Zed Quux, yes."})
+        model = AsyncMock(return_value={"choices": [{"message": {"content": content}}]})
+        with patch("forge.core.nim_client.chat_completion", model):
+            reply = self._post(client, "Is that so?", response_format={"type": kind}).json()
+        assert reply["choices"][0]["message"]["content"] == content
+        assert "could not verify" in reply["neuralforge_provenance"]["caution"]
 
     def test_guardrail_outage_is_503(self, client, engine, monkeypatch):
         monkeypatch.setattr(
@@ -217,3 +284,17 @@ async def test_a_message_too_long_to_judge_says_so(engine):
     assert result["allowed"] is False
     assert "too long" in result["reason"]
     assert PROMPTS == []
+
+
+@pytest.mark.asyncio
+async def test_checked_text_is_not_kept_after_the_check(engine):
+    # NeMo remembers every conversation for good, passages included.
+    await engine.check_input("Is that so?")
+    await engine.check_output("Is that so?", "Yes.", passages="Purge the drive.")
+    assert not engine._rails.events_history_cache
+
+
+@pytest.mark.asyncio
+async def test_a_heading_does_not_run_into_the_name_below_it(engine):
+    answer = "Key Points\nAda Lovelace argues that graphs rank experts."
+    assert (await engine.check_output("q", answer))["response"] == answer

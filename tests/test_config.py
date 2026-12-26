@@ -101,17 +101,9 @@ class TestTritonDefaults:
         cfg = _reload_config()
         assert cfg.TRITON_URL == "http://triton-embed:8000"
 
-    def test_triton_grpc_url_default(self):
-        cfg = _reload_config()
-        assert cfg.TRITON_GRPC_URL == "triton-embed:8001"
-
     def test_embed_model_default(self):
         cfg = _reload_config()
         assert cfg.EMBED_MODEL == "embedding"
-
-    def test_rerank_model_default(self):
-        cfg = _reload_config()
-        assert cfg.RERANK_MODEL == "reranker"
 
     def test_embed_cache_ttl_default(self):
         cfg = _reload_config()
@@ -169,19 +161,6 @@ class TestGraphDefaults:
         cfg = _reload_config()
         assert cfg.GRAPH_DATA_DIR == "data/graph"
 
-    def test_graph_reload_interval_default(self):
-        cfg = _reload_config()
-        assert cfg.GRAPH_RELOAD_INTERVAL == 300
-
-    def test_graph_reload_interval_is_int(self):
-        cfg = _reload_config()
-        assert isinstance(cfg.GRAPH_RELOAD_INTERVAL, int)
-
-    def test_graph_reload_interval_env_override(self, monkeypatch):
-        cfg = _reload_config(monkeypatch, {"GRAPH_RELOAD_INTERVAL": "120"})
-        assert cfg.GRAPH_RELOAD_INTERVAL == 120
-
-
 class TestGuardrailsDefaults:
     """Tests for NeMo Guardrails configuration."""
 
@@ -216,26 +195,6 @@ class TestDataAndServerDefaults:
     def test_log_dir_default(self):
         cfg = _reload_config()
         assert cfg.LOG_DIR == "data/logs"
-
-    def test_host_default(self):
-        cfg = _reload_config()
-        assert cfg.HOST == "0.0.0.0"
-
-    def test_port_default(self):
-        cfg = _reload_config()
-        assert cfg.PORT == 8090
-
-    def test_port_is_int(self):
-        cfg = _reload_config()
-        assert isinstance(cfg.PORT, int)
-
-    def test_port_env_override(self, monkeypatch):
-        cfg = _reload_config(monkeypatch, {"PORT": "9090"})
-        assert cfg.PORT == 9090
-
-    def test_host_env_override(self, monkeypatch):
-        cfg = _reload_config(monkeypatch, {"HOST": "127.0.0.1"})
-        assert cfg.HOST == "127.0.0.1"
 
 
 class TestSearchConstants:
@@ -302,37 +261,23 @@ class TestIngestionAndDiscovery:
         assert cfg.DISCOVERY_CONFIDENCE_FLOOR == 0.8
 
 
-class TestSupportedFileTypes:
-    """Tests for the supported file types set."""
+class TestChatContextBudget:
+    def test_default(self, monkeypatch):
+        monkeypatch.delenv("CHAT_CONTEXT_TOKENS", raising=False)
+        assert _reload_config().CHAT_CONTEXT_TOKENS == 4000
 
-    def test_supported_file_types_is_set(self):
-        cfg = _reload_config()
-        assert isinstance(cfg.SUPPORTED_FILE_TYPES, set)
+    @pytest.mark.parametrize("value, expected", [("1500", 1500), (" 200 ", 200), ("", 4000)])
+    def test_read_from_the_environment(self, monkeypatch, value, expected):
+        cfg = _reload_config(monkeypatch, {"CHAT_CONTEXT_TOKENS": value})
+        assert cfg.CHAT_CONTEXT_TOKENS == expected
+        monkeypatch.delenv("CHAT_CONTEXT_TOKENS")
+        _reload_config()
 
-    def test_mp3_supported(self):
-        cfg = _reload_config()
-        assert ".mp3" in cfg.SUPPORTED_FILE_TYPES
-
-    def test_pdf_supported(self):
-        cfg = _reload_config()
-        assert ".pdf" in cfg.SUPPORTED_FILE_TYPES
-
-    def test_csv_supported(self):
-        cfg = _reload_config()
-        assert ".csv" in cfg.SUPPORTED_FILE_TYPES
-
-    def test_json_supported(self):
-        cfg = _reload_config()
-        assert ".json" in cfg.SUPPORTED_FILE_TYPES
-
-    def test_html_supported(self):
-        cfg = _reload_config()
-        assert ".html" in cfg.SUPPORTED_FILE_TYPES
-
-    def test_unsupported_type_not_present(self):
-        cfg = _reload_config()
-        assert ".exe" not in cfg.SUPPORTED_FILE_TYPES
-
-    def test_file_types_count(self):
-        cfg = _reload_config()
-        assert len(cfg.SUPPORTED_FILE_TYPES) == 14
+    # Too small a budget would send the model no passage and say nothing.
+    @pytest.mark.parametrize("value", ["0", "-5", "199", "4k", "4000.0"])
+    def test_anything_else_stops_startup(self, monkeypatch, value):
+        monkeypatch.setenv("CHAT_CONTEXT_TOKENS", value)
+        with pytest.raises(RuntimeError, match="CHAT_CONTEXT_TOKENS"):
+            _reload_config()
+        monkeypatch.delenv("CHAT_CONTEXT_TOKENS")
+        _reload_config()

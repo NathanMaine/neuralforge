@@ -127,24 +127,3 @@ async def get_embeddings_batch(texts: list[str]) -> list[list[float] | None]:
 def clear_cache() -> None:
     """Remove all entries from the embedding cache."""
     _cache.clear()
-
-
-def get_cache_stats() -> dict:
-    """Return cache statistics.
-
-    Keys:
-        size: current number of entries
-        max_size: configured maximum
-        ttl_seconds: configured TTL
-        valid: number of entries that have not expired
-        expired: number of entries past TTL but not yet evicted
-    """
-    now = time.monotonic()
-    valid = sum(1 for _, (__, ts) in _cache.items() if (now - ts) < EMBED_CACHE_TTL)
-    return {
-        "size": len(_cache),
-        "max_size": EMBED_CACHE_MAX,
-        "ttl_seconds": EMBED_CACHE_TTL,
-        "valid": valid,
-        "expired": len(_cache) - valid,
-    }

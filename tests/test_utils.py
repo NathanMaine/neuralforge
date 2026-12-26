@@ -2,9 +2,8 @@
 import re
 from datetime import datetime
 
-import pytest
 
-from forge.core.utils import slugify, content_hash, now_iso, human_size, estimate_tokens
+from forge.core.utils import slugify, content_hash, now_iso
 
 
 class TestSlugify:
@@ -100,73 +99,3 @@ class TestNowIso:
     def test_contains_time_component(self):
         result = now_iso()
         assert "T" in result
-
-
-class TestHumanSize:
-    """Tests for the human_size function."""
-
-    def test_zero_bytes(self):
-        assert human_size(0) == "0 B"
-
-    def test_bytes(self):
-        assert human_size(500) == "500 B"
-
-    def test_one_kb(self):
-        result = human_size(1024)
-        assert "KB" in result
-
-    def test_one_mb(self):
-        result = human_size(1024 * 1024)
-        assert "MB" in result
-
-    def test_one_gb(self):
-        result = human_size(1024 ** 3)
-        assert "GB" in result
-
-    def test_1_5_gb(self):
-        result = human_size(int(1.5 * 1024 ** 3))
-        assert "1.5 GB" == result
-
-    def test_one_tb(self):
-        result = human_size(1024 ** 4)
-        assert "TB" in result
-
-    def test_negative_raises(self):
-        with pytest.raises(ValueError):
-            human_size(-1)
-
-    def test_large_tb(self):
-        result = human_size(5 * 1024 ** 4)
-        assert "TB" in result
-
-
-class TestEstimateTokens:
-    """Tests for the estimate_tokens function."""
-
-    def test_empty_string(self):
-        assert estimate_tokens("") == 0
-
-    def test_whitespace_only(self):
-        assert estimate_tokens("   ") == 0
-
-    def test_single_word(self):
-        result = estimate_tokens("hello")
-        assert result >= 1
-
-    def test_returns_int(self):
-        assert isinstance(estimate_tokens("hello world test"), int)
-
-    def test_longer_text_more_tokens(self):
-        short = estimate_tokens("hello")
-        long = estimate_tokens("hello world this is a longer sentence with many words")
-        assert long > short
-
-    def test_minimum_one_for_nonempty(self):
-        assert estimate_tokens("a") >= 1
-
-    def test_rough_ratio(self):
-        text = "the quick brown fox jumps over the lazy dog"
-        tokens = estimate_tokens(text)
-        word_count = len(text.split())
-        # Should be roughly 1.33x word count
-        assert tokens == int(word_count * 1.33)

@@ -110,6 +110,23 @@ def allocate_budget(
     return budget
 
 
+def prefer_current(hits: list[dict], limit: int) -> list[dict]:
+    """The best *limit* passages of *hits* (best first), current documents winning.
+
+    A withdrawn document's passage keeps a place only if it ranks among the best
+    *limit*, and those get at most a quarter of the places (one when there are
+    two or three, none when there is one) and come last. They are not dropped
+    altogether: a rule can still require a withdrawn edition. Places that
+    nothing current can take go to withdrawn passages.
+    """
+    current = [hit for hit in hits if not hit.get("withdrawn")]
+    old = [hit for hit in hits if hit.get("withdrawn")]
+    share = max(limit // 4, 1) if limit > 1 else 0
+    earned = sum(bool(hit.get("withdrawn")) for hit in hits[:limit])
+    kept_old = max(min(earned, share), limit - len(current))
+    return current[:max(0, limit - min(kept_old, len(old)))] + old[:kept_old]
+
+
 def fits_budget(text: str, budget_tokens: int) -> bool:
     """Check whether a text fits within a token budget.
 

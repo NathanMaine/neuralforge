@@ -1,4 +1,7 @@
 """Tests for forge.api.main -- FastAPI app, health, lifespan, index."""
+import asyncio
+
+import httpx
 import pytest
 from unittest.mock import patch, MagicMock, AsyncMock
 
@@ -15,7 +18,8 @@ def _patch_lifespan():
          patch("forge.api.main.bootstrap_graph", return_value={"skipped": True}), \
          patch("forge.api.main.GuardrailsEngine") as mock_gr_cls, \
          patch("forge.api.main.start_scheduler"), \
-         patch("forge.api.main.stop_scheduler"):
+         patch("forge.api.main.stop_scheduler"), \
+         patch("forge.api.main._answers", AsyncMock(return_value=True)):
 
         mock_store = MagicMock()
         mock_store.save = MagicMock()
@@ -76,6 +80,27 @@ class TestHealthEndpoint:
         assert data["services"]["qdrant"] == "red"
 
 
+class TestServiceProbe:
+    @pytest.mark.asyncio
+    async def test_a_server_that_trickles_its_reply_is_given_two_seconds(self, monkeypatch):
+        from forge.api import main
+
+        async def trickle():
+            while True:
+                await asyncio.sleep(0.05)
+                yield b" "
+
+        real, transport = httpx.AsyncClient, httpx.MockTransport(
+            lambda request: httpx.Response(200, content=trickle()))
+        monkeypatch.setattr(main.httpx, "AsyncClient", lambda **kw: real(transport=transport, **kw))
+        assert await asyncio.wait_for(main._answers("http://model/"), 4) is False
+
+    @pytest.mark.asyncio
+    async def test_a_mistyped_address_counts_as_down(self):
+        from forge.api.main import _answers
+        assert await _answers("http://localhost:80a0/v1/models") is False
+
+
 class TestIndexRoute:
     def test_index_returns_response(self, client):
         resp = client.get("/")
@@ -110,13 +135,6 @@ class TestLifespan:
     def test_app_version(self, _patch_lifespan):
         from forge.api.main import app
         assert app.version == "0.2.0"
-
-    def test_get_graph_store_returns_store(self, _patch_lifespan):
-        from forge.api.main import app
-        with TestClient(app):
-            from forge.api.main import get_graph_store
-            store = get_graph_store()
-            assert store is not None
 
     def test_bootstrap_not_skipped_saves_graph(self):
         """When bootstrap_graph returns skipped=False, graph_store.save is called."""
@@ -233,4 +251,3 @@ class TestAuditMiddleware:
         assert entry["status"] == 200
         assert "elapsed_ms" in entry
         assert "timestamp" in entry
-

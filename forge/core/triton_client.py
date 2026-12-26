@@ -1,4 +1,4 @@
-"""Triton Inference Server HTTP client for embeddings and reranking."""
+"""Triton Inference Server HTTP client for embeddings."""
 import asyncio
 import logging
 from pathlib import Path
@@ -10,7 +10,6 @@ from tokenizers import Tokenizer
 from forge.config import (
     TRITON_URL,
     EMBED_MODEL,
-    RERANK_MODEL,
     EMBED_BATCH_SIZE,
     EMBED_MAX_TOKENS,
     TOKENIZER_PATH,
@@ -65,29 +64,6 @@ def _build_token_payload(tokenizer: Tokenizer, texts: list[str]) -> dict[str, An
         "inputs": [
             {"name": name, "shape": shape, "datatype": "INT64", "data": data}
             for name, data in tensors.items()
-        ]
-    }
-
-
-def _build_rerank_payload(query: str, documents: list[str]) -> dict[str, Any]:
-    """Build the Triton v2 inference request for a rerank model.
-
-    Sends two inputs: QUERY (single string) and DOCUMENTS (list of strings).
-    """
-    return {
-        "inputs": [
-            {
-                "name": "QUERY",
-                "shape": [1],
-                "datatype": "BYTES",
-                "data": [query],
-            },
-            {
-                "name": "DOCUMENTS",
-                "shape": [len(documents)],
-                "datatype": "BYTES",
-                "data": documents,
-            },
         ]
     }
 
@@ -165,50 +141,6 @@ async def infer_embedding(texts: list[str]) -> list[list[float]] | None:
         return None
     except Exception:
         logger.exception("Unexpected error during Triton embedding inference")
-        return None
-
-
-async def infer_rerank(query: str, documents: list[str]) -> list[float] | None:
-    """Rerank documents against a query via Triton.
-
-    Returns a list of relevance scores (one per document), or *None*
-    if the request fails.
-    """
-    if not documents:
-        return []
-    if not query:
-        logger.warning("infer_rerank called with empty query")
-        return None
-
-    client = await _get_client()
-    url = f"{TRITON_URL}/v2/models/{RERANK_MODEL}/infer"
-
-    try:
-        payload = _build_rerank_payload(query, documents)
-        resp = await client.post(url, json=payload)
-        resp.raise_for_status()
-
-        data = resp.json()
-        outputs = data.get("outputs", [])
-        if not outputs:
-            logger.error("Triton rerank response missing 'outputs': %s", data)
-            return None
-
-        scores: list[float] = [float(s) for s in outputs[0].get("data", [])]
-        return scores
-
-    except httpx.HTTPStatusError as exc:
-        logger.error(
-            "Triton rerank HTTP %s: %s",
-            exc.response.status_code,
-            exc.response.text[:200],
-        )
-        return None
-    except httpx.TimeoutException:
-        logger.error("Triton rerank request timed out")
-        return None
-    except Exception:
-        logger.exception("Unexpected error during Triton rerank inference")
         return None
 
 

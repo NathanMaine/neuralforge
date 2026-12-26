@@ -26,7 +26,7 @@ flowchart TD
   subgraph layers["Layered context"]
     l0["Layer 0: identity and rules"]
     l1["Layer 1: graph lines, when the question text matches a node or topic"]
-    l2["Layer 2: compressed passages from vector search"]
+    l2["Layer 2: passages from vector search, spacing trimmed"]
     l3["Layer 3: uncompressed passages, search only"]
     l0 --> l1 --> l2
     l2 -.-> l3
@@ -48,7 +48,7 @@ FastAPI application with:
 - Middleware for access control and audit logging
 - Async request handling for concurrent workloads
 
-Every request, refused ones included, is written to the audit log. The access check then decides as follows. Startup fails if `NEURALFORGE_BIND` publishes the port to the network without a key.
+Every request, refused ones included, is written to the audit log (`data/logs/audit.jsonl`) when its reply has ended. An entry has the status, the duration and what went wrong, including a stream that broke or a client that left. Chat entries add the model, the time spent in it, the token counts if the model server sends them (for a stream, only when the client asks) and, when passages were looked up, their number and the time that took. No message or passage text is kept. Personal data in the path and the search text is masked, and so are passwords and query strings in a source address. The caller's own IP address is kept. The same id appears in the `X-Request-ID` reply header, the entry and the log lines. The server's own request lines are turned off in the container, because they hold search text unmasked. The access check then decides as follows. Startup fails if `NEURALFORGE_BIND` publishes the port to the network without a key.
 
 ```mermaid
 flowchart TD
@@ -78,7 +78,6 @@ flowchart TD
 | `qdrant_client.py` | Vector search, upsert, scroll operations against Qdrant |
 | `embeddings.py` | High-level embedding API with batching and caching |
 | `sync.py` | Adds a creator to the graph as an expert once their passages are stored |
-| `models.py` | Pydantic v2 data models (SearchResult, IngestJob, etc.) |
 | `utils.py` | Shared utilities |
 
 ### Knowledge Graph (`forge/graph/`)
@@ -124,16 +123,16 @@ stateDiagram-v2
 | Module | Responsibility |
 |:---|:---|
 | `engine.py` | 4-layer context assembly with budget allocation |
-| `compressor.py` | AAAK (Always Ask, Always Keep) fact-preserving compression |
-| `ranker.py` | Token budget allocation across layers, BM25 keyword ranking |
+| `compressor.py` | AAAK (Always Ask, Always Keep) compression: removes extra spacing from passages without changing their words |
+| `ranker.py` | Token budget allocation across layers, current documents ahead of withdrawn ones |
 
 **Budget allocation strategy:**
 
 ```
-Layer 0 (Identity):    Fixed ~100 tokens
-Layer 1 (Graph):       10-15% of remaining budget
-Layer 2 (Compressed):  50-60% of remaining budget
-Layer 3 (Deep):        Remaining budget
+Layer 0 (Identity):    Its own size, about 65 tokens, or 125 with the note on withdrawn documents
+Layer 1 (Graph):       Its own size, at most a fifth when passages follow; nothing when there are no graph lines
+Layer 3 (Deep):        About a third, only for a caller that runs a deep search
+Layer 2 (Compressed):  Everything the other layers leave
 ```
 
 ### Guardrails (`forge/guardrails/`)
@@ -178,10 +177,12 @@ flowchart TD
 flowchart TD
   guard["Mask the history and judge the last message"] --> graph_ctx["Read graph lines that match the question text"]
   graph_ctx --> embed["Embed the question with Triton"]
-  embed --> near["30 nearest candidates from Qdrant"]
-  near --> floor["Drop passages below RETRIEVAL_MIN_SCORE"]
-  floor --> rank["Take turns between similarity and BM25 order, keep 10"]
-  rank --> budget["Compress; passages get about half of a 2000 token budget"]
+  embed --> near["60 nearest candidates from Qdrant"]
+  near --> current["If any is withdrawn, add the 60 nearest current ones"]
+  current --> floor["Drop passages below RETRIEVAL_MIN_SCORE"]
+  floor --> rank["Take turns between similarity and BM25 order"]
+  rank --> keep["Keep 20: withdrawn ones at most 5, placed last and labelled"]
+  keep --> budget["Trim spacing; fit what the graph lines leave of CHAT_CONTEXT_TOKENS (4000)"]
   budget --> model["Model server answers"]
   model --> attribution["Attribution check and provenance"]
   embed -. "fails" .-> bare["No context; report retrieval_error"]
@@ -197,7 +198,7 @@ flowchart TD
 
 - **Collection:** `neuralforge` (configurable)
 - **Vector size:** 768 dimensions (nomic-embed-text v1.5)
-- **Payload fields:** text, creator, title, source, source_type, chunk_index, ingested_at
+- **Payload fields:** text, creator, title, source, source_type, chunk_index, ingested_at, and `withdrawn` on passages of withdrawn documents
 - **Persistence:** Docker volume (`qdrant-data`)
 
 ### Graph Store (Parquet)
@@ -211,7 +212,7 @@ flowchart TD
 
 - **Location:** `/opt/nim/.cache` (Docker volume `nim-cache`)
 - **Volume** is mounted by both the API and NIM containers
-- **Size:** 15-50GB depending on model
+- **Size:** depends on the model; about 8.5 GB for the default
 
 ---
 

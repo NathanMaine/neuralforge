@@ -28,6 +28,15 @@ echo -e "${BOLD}${CYAN}  NeuralForge Preflight Check${NC}"
 echo -e "${CYAN}  ─────────────────────────────────────────${NC}"
 echo ""
 
+# As with docker compose: a value set in the shell wins, then one in .env.
+setting() {
+    local value="${!1:-}"
+    if [ -z "$value" ] && [ -f .env ]; then
+        value=$(grep -E "^(export +)?$1=" .env | tail -1 | cut -d= -f2- | sed 's/#.*//' | tr -d "\"' \r" || true)
+    fi
+    echo "${value:-$2}"
+}
+
 # ── 1. NVIDIA GPU ─────────────────────────────────────────
 echo -e "${BOLD}GPU${NC}"
 if command -v nvidia-smi &>/dev/null; then
@@ -46,13 +55,14 @@ echo -e "${BOLD}VRAM${NC}"
 if command -v nvidia-smi &>/dev/null; then
     VRAM_MB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1)
     if [[ "$VRAM_MB" =~ ^[0-9]+$ ]]; then
-        VRAM_GB=$((VRAM_MB / 1024))
-        if [ "$VRAM_GB" -ge 16 ]; then
-            pass "VRAM: ${VRAM_GB}GB (minimum 16GB)"
+        VRAM_GB=$(((VRAM_MB + 512) / 1024))
+        # A 24GB card can report as little as 22GB.
+        if [ "$VRAM_GB" -ge 22 ]; then
+            pass "VRAM: ${VRAM_GB}GB (the default NIM needs a 24GB card)"
         elif [ "$VRAM_GB" -ge 8 ]; then
-            warn "VRAM: ${VRAM_GB}GB — 16GB+ recommended for full stack"
+            warn "VRAM: ${VRAM_GB}GB: the default NIM needs a 24GB card; use a smaller model"
         else
-            fail "VRAM: ${VRAM_GB}GB — minimum 16GB required"
+            fail "VRAM: ${VRAM_GB}GB: the default NIM needs a 24GB card"
         fi
     else
         warn "Could not query VRAM (unified-memory GPUs such as GB10 report none)"
@@ -65,7 +75,9 @@ fi
 echo -e "${BOLD}CUDA${NC}"
 if command -v nvidia-smi &>/dev/null; then
     CUDA_VERSION=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1)
-    if [ -n "$CUDA_VERSION" ]; then
+    if [[ "${CUDA_VERSION%%.*}" =~ ^[0-9]+$ ]] && [ "${CUDA_VERSION%%.*}" -lt 580 ]; then
+        warn "NVIDIA Driver: $CUDA_VERSION: the default NIM needs 580 or later"
+    elif [ -n "$CUDA_VERSION" ]; then
         pass "NVIDIA Driver: $CUDA_VERSION"
     else
         warn "Could not determine driver version"
@@ -122,24 +134,17 @@ fi
 
 # ── 7. NGC API Key ────────────────────────────────────────
 echo -e "${BOLD}NGC API Key${NC}"
-if [ -n "${NGC_API_KEY:-}" ]; then
+# Optional: the default NIM image and its model download without a key.
+KEY_VALUE=$(setting NGC_API_KEY "")
+if [ -z "$KEY_VALUE" ]; then
+    pass "NGC_API_KEY not set (not needed for the default model)"
+elif [ "$KEY_VALUE" = "your-ngc-api-key-here" ]; then
+    warn "NGC_API_KEY is still the old example value: delete that line from .env"
+elif [ "${#KEY_VALUE}" -gt 8 ]; then
     # Mask the key for display
-    KEY_LEN=${#NGC_API_KEY}
-    if [ "$KEY_LEN" -gt 8 ]; then
-        MASKED="${NGC_API_KEY:0:4}...${NGC_API_KEY: -4}"
-        pass "NGC_API_KEY set ($MASKED)"
-    else
-        warn "NGC_API_KEY looks too short"
-    fi
-elif [ -f ".env" ] && grep -q "NGC_API_KEY" .env 2>/dev/null; then
-    KEY_VALUE=$(grep "NGC_API_KEY" .env | head -1 | cut -d= -f2-)
-    if [ -n "$KEY_VALUE" ] && [ "$KEY_VALUE" != "your-ngc-api-key-here" ]; then
-        pass "NGC_API_KEY found in .env"
-    else
-        fail "NGC_API_KEY in .env is not set — get yours at https://org.ngc.nvidia.com/setup"
-    fi
+    pass "NGC_API_KEY set (${KEY_VALUE:0:4}...${KEY_VALUE: -4})"
 else
-    fail "NGC_API_KEY not set — export NGC_API_KEY=... or add to .env"
+    warn "NGC_API_KEY looks too short"
 fi
 
 # ── 8. Disk Space ─────────────────────────────────────────
@@ -147,12 +152,12 @@ echo -e "${BOLD}Disk Space${NC}"
 AVAIL_KB=$(df -k . 2>/dev/null | tail -1 | awk '{print $4}')
 if [ -n "$AVAIL_KB" ]; then
     AVAIL_GB=$((AVAIL_KB / 1024 / 1024))
-    if [ "$AVAIL_GB" -ge 50 ]; then
-        pass "Available disk: ${AVAIL_GB}GB (minimum 50GB)"
+    if [ "$AVAIL_GB" -ge 70 ]; then
+        pass "Available disk: ${AVAIL_GB}GB (70GB recommended)"
     elif [ "$AVAIL_GB" -ge 20 ]; then
-        warn "Available disk: ${AVAIL_GB}GB — 50GB+ recommended for NIM model cache"
+        warn "Available disk: ${AVAIL_GB}GB: 70GB recommended; images and models take about 60GB"
     else
-        fail "Available disk: ${AVAIL_GB}GB — minimum 50GB required"
+        fail "Available disk: ${AVAIL_GB}GB: 70GB recommended"
     fi
 else
     warn "Could not determine available disk space"
@@ -160,14 +165,6 @@ fi
 
 # ── 9. Port Availability ─────────────────────────────────
 echo -e "${BOLD}Ports${NC}"
-# As with docker compose: a value set in the shell wins, then one in .env.
-setting() {
-    local value="${!1:-}"
-    if [ -z "$value" ] && [ -f .env ]; then
-        value=$(grep -E "^$1=" .env | tail -1 | cut -d= -f2- | sed 's/#.*//' | tr -d "\"' \r" || true)
-    fi
-    echo "${value:-$2}"
-}
 PORTS=("$(setting NEURALFORGE_PORT 8090)" "$(setting NIM_PORT 8000)" "$(setting TRITON_HTTP_PORT 8001)" "$(setting QDRANT_HTTP_PORT 6333)")
 PORT_NAMES=("NeuralForge API" "NIM LLM" "Triton HTTP" "Qdrant")
 for i in "${!PORTS[@]}"; do
@@ -197,7 +194,7 @@ elif [ "$WARN" -gt 0 ]; then
     exit 0
 else
     echo -e "  ${GREEN}${BOLD}All checks passed — ready to deploy!${NC}"
-    echo -e "  Run: ${CYAN}docker compose up -d${NC}"
+    echo -e "  Next: the Deploy steps in README.md (both models first, then ${CYAN}docker compose up -d --wait${NC})."
     echo ""
     exit 0
 fi

@@ -4,6 +4,7 @@ Provides synchronous helpers around the Qdrant HTTP API using httpx.
 All calls are wrapped in try/except with logging and graceful fallbacks.
 """
 import logging
+from collections.abc import Collection
 from typing import Optional
 
 import httpx
@@ -171,6 +172,66 @@ def sample_points(expert: str, limit: int) -> list[dict]:
     ]
 
 
+def stored_ids(creator: str, source: str, source_type: Optional[str] = None) -> set[str]:
+    """Return the id of every passage stored under *creator* and *source*.
+
+    With *source_type*, only passages that came in that way, such as ``blog``.
+
+    Raises
+    ------
+    BackendUnavailable
+        If Qdrant cannot be reached.
+    """
+    wanted = {"creator": creator, "source": source}
+    if source_type:
+        wanted["source_type"] = source_type
+    payload: dict = {
+        "limit": 1000,
+        "with_payload": False,
+        "with_vector": False,
+        "filter": {"must": [
+            {"key": key, "match": {"value": value}} for key, value in wanted.items()
+        ]},
+    }
+    ids: set[str] = set()
+    try:
+        while True:
+            resp = _post(f"/collections/{QDRANT_COLLECTION}/points/scroll", json=payload)
+            if resp.status_code == 404:
+                return set()  # nothing ingested yet
+            resp.raise_for_status()
+            page = resp.json()["result"]
+            ids.update(str(point["id"]) for point in page["points"])
+            if page.get("next_page_offset") is None:
+                return ids
+            payload["offset"] = page["next_page_offset"]
+    except Exception as exc:
+        logger.warning("Failed to look up stored passages: %s", type(exc).__name__)
+        raise BackendUnavailable("vector database") from exc
+
+
+def delete_points(ids: Collection[str]) -> None:
+    """Delete passages by id.
+
+    Raises
+    ------
+    BackendUnavailable
+        If Qdrant cannot be reached.  Some may already be gone; asking again is safe.
+    """
+    remaining = sorted(ids)
+    try:
+        for i in range(0, len(remaining), 1000):
+            resp = _post(
+                f"/collections/{QDRANT_COLLECTION}/points/delete",
+                json={"points": remaining[i : i + 1000]},
+                params={"wait": "true"},
+            )
+            resp.raise_for_status()
+    except Exception as exc:
+        logger.warning("Failed to delete passages: %s", type(exc).__name__)
+        raise BackendUnavailable("vector database") from exc
+
+
 def get_all_expert_names(strict: bool = False) -> list[str]:
     """Return a deduplicated, sorted list of all expert/creator names.
 
@@ -228,8 +289,7 @@ def search_vectors(
     vector: list[float],
     limit: int = 10,
     expert: Optional[str] = None,
-    must_filters: Optional[list[dict]] = None,
-    should_filters: Optional[list[dict]] = None,
+    current_only: bool = False,
 ) -> list[dict]:
     """Search the collection by vector similarity.
 
@@ -241,28 +301,20 @@ def search_vectors(
         Maximum number of results to return.
     expert:
         Optional creator/expert name to filter on.
-    must_filters:
-        Extra ``must`` filter conditions (Qdrant filter format).
-    should_filters:
-        Extra ``should`` filter conditions (Qdrant filter format).
+    current_only:
+        Leave out passages of withdrawn documents.
 
     Returns
     -------
     list[dict]
         Each dict has keys: ``score``, ``expert``, ``title``, ``text``,
-        ``source``, ``chunk_index``.  Empty list when nothing matches.
+        ``source``, ``chunk_index``, ``withdrawn``.  Empty list when nothing matches.
 
     Raises
     ------
     BackendUnavailable
         If Qdrant cannot be reached or returns an error other than 404.
     """
-    must: list[dict] = list(must_filters) if must_filters else []
-    should: list[dict] = list(should_filters) if should_filters else []
-
-    if expert:
-        must.append({"key": "creator", "match": {"value": expert}})
-
     payload: dict = {
         "vector": vector,
         "limit": limit,
@@ -271,10 +323,10 @@ def search_vectors(
     }
 
     qdrant_filter: dict = {}
-    if must:
-        qdrant_filter["must"] = must
-    if should:
-        qdrant_filter["should"] = should
+    if expert:
+        qdrant_filter["must"] = [{"key": "creator", "match": {"value": expert}}]
+    if current_only:
+        qdrant_filter["must_not"] = [{"key": "withdrawn", "match": {"value": True}}]
     if qdrant_filter:
         payload["filter"] = qdrant_filter
 
@@ -295,6 +347,7 @@ def search_vectors(
                 "text": p.get("text", ""),
                 "source": p.get("source", ""),
                 "chunk_index": p.get("chunk_index", 0),
+                "withdrawn": p.get("withdrawn", False),
             })
         return results
     except httpx.TimeoutException as exc:
@@ -308,6 +361,26 @@ def search_vectors(
     except Exception as exc:
         logger.exception("Unexpected error during vector search")
         raise BackendUnavailable("vector database") from exc
+
+
+def search_candidates(vector: list[float], limit: int, expert: Optional[str] = None) -> list[dict]:
+    """The closest passages, plus the closest current ones if any of those are withdrawn.
+
+    A long withdrawn document can fill every place, which would leave nothing
+    current to prefer.
+    """
+    hits = search_vectors(vector, limit=limit, expert=expert)
+    if not any(hit.get("withdrawn") for hit in hits):
+        return hits
+
+    def key(hit):
+        return hit["source"], hit["chunk_index"], hit["text"]
+
+    found = {key(hit) for hit in hits}
+    current = search_vectors(vector, limit=limit, expert=expert, current_only=True)
+    # Any current passage closer than the last hit is in hits already, so
+    # what is added here is farther and the list stays closest first.
+    return hits + [hit for hit in current if key(hit) not in found]
 
 
 def _create_collection(vector_size: int) -> bool:

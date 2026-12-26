@@ -8,18 +8,23 @@ from pathlib import Path
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
 from forge import config
-from forge.ingest.blog_scraper import add_source, load_sources, scrape_blog
+from forge.core import qdrant_client
+from forge.core.errors import BackendUnavailable
+from forge.ingest.blog_scraper import SourcesUnreadable, add_source, load_sources, scrape_blog
 from forge.ingest.chunker import chunk_document, chunk_text
 from forge.ingest.conversation_miner import mine_conversation
 from forge.ingest.document_loader import (
-    LOADERS, DocumentTooLarge, ReaderUnavailable, UnsupportedDocument, load_document, too_large,
+    LOADERS, DocumentTooLarge, ReaderUnavailable, UnsupportedDocument, is_withdrawn, load_document,
+    too_large,
 )
 from forge.ingest.pii_scrubber import scrub_pii
-from forge.ingest.upserter import MAX_NAME_CHARS, ingest_chunks
+from forge.ingest.upserter import (
+    MAX_NAME_CHARS, MAX_SOURCE_CHARS, changing, compare_stored, ingest_chunks,
+)
 from forge.ingest.url_guard import BlockedURL, check_url
 
 router = APIRouter(prefix="/api/ingest", tags=["ingest"])
@@ -30,7 +35,6 @@ logger = logging.getLogger(__name__)
 _PDF_READER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pdf-reader")
 
 # Auto-capture state
-_auto_capture_enabled = False
 _auto_capture_stats = {
     "enabled": False,
     "messages_captured": 0,
@@ -46,7 +50,7 @@ class BlogScrapeRequest(BaseModel):
     name: str
     creator: str
     strategy: str = "auto"
-    max_articles: int = 50
+    max_articles: int = Field(50, ge=1)
 
 
 class AddSourceRequest(BaseModel):
@@ -122,8 +126,18 @@ async def upload_document(
     file: UploadFile = File(...),
     creator: str = Form("upload", max_length=MAX_NAME_CHARS),
     title: str = Form("", max_length=MAX_NAME_CHARS),
+    withdrawn: Optional[bool] = Form(None),
+    replace: bool = Form(False),
 ):
-    """Upload and ingest a document (PDF, DOCX, TXT, HTML, CSV, MD)."""
+    """Upload and ingest a document (PDF, DOCX, TXT, HTML, CSV, MD).
+
+    A document carrying NIST's withdrawal notice is marked withdrawn, so search
+    and chat prefer current ones. ``withdrawn`` overrides that either way.
+
+    With ``replace``, passages of an earlier version (same file name and
+    ``creator``) are removed once every new one is stored. Without it they stay,
+    and ``older_passages`` counts them: two different files can share a name.
+    """
     # Validate extension
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in LOADERS:
@@ -164,11 +178,14 @@ async def upload_document(
         if not doc_text.strip():
             raise HTTPException(status_code=400, detail="Document contains no extractable text")
 
+        if withdrawn is None:
+            withdrawn = is_withdrawn(doc_text)
+
         # PII scrub
-        scrubbed_text, pii_counts = scrub_pii(doc_text)
+        scrubbed_text, pii_counts = await asyncio.to_thread(scrub_pii, doc_text)
 
         # Chunk
-        chunks = chunk_document(scrubbed_text)
+        chunks = await asyncio.to_thread(chunk_document, scrubbed_text)
         if not chunks:
             raise HTTPException(status_code=400, detail="Document produced no chunks")
 
@@ -178,15 +195,43 @@ async def upload_document(
         # Masked as written, before underscores become spaces: "800-171_2020"
         # is not a phone number, but "800-171 2020" looks like one.
         label = title.strip() or Path(file.filename or "").stem
-        ingested = await ingest_chunks(
-            chunks=chunks,
-            creator=creator,
-            title=doc_title,
-            source=scrub_pii(file.filename or "upload")[0],
-            source_type="document",
-            label=scrub_pii(label)[0].replace("_", " "),
-        )
-        _require_stored(len(chunks), ingested)
+        source = scrub_pii(file.filename or "upload")[0]
+        if replace and source != file.filename:
+            raise HTTPException(status_code=400, detail=(
+                f"Nothing was stored: part of the file name looks like personal data, so it "
+                f"is kept as {source!r}, a name other files can share. Rename the file to use replace."
+            ))
+        older: Optional[set[str]] = None
+        async with changing(creator, source):
+            try:
+                _, older = await compare_stored(chunks, creator, source, "document")
+            except BackendUnavailable:
+                if replace:
+                    raise HTTPException(status_code=503, detail=(
+                        "Nothing was stored: the earlier version could not be looked up. "
+                        "Check that Qdrant is reachable; retrying is safe."
+                    ))
+            ingested = await ingest_chunks(
+                chunks=chunks,
+                creator=creator,
+                title=doc_title,
+                source=source,
+                source_type="document",
+                label=scrub_pii(label)[0].replace("_", " "),
+                withdrawn=withdrawn,
+            )
+            _require_stored(len(chunks), ingested)
+
+            replaced = 0
+            if replace and older and ingested == len(chunks):
+                try:
+                    await asyncio.to_thread(qdrant_client.delete_points, older)
+                except BackendUnavailable:
+                    raise HTTPException(status_code=503, detail=(
+                        "The new version was stored, but the earlier one could not be "
+                        "removed. Upload it again with replace to finish."
+                    ))
+                replaced, older = len(older), set()
 
         from forge.api.routes.events import publish_event
         publish_event("ingest_complete", {
@@ -200,14 +245,43 @@ async def upload_document(
             "filename": file.filename,
             "title": doc_title,
             "creator": creator,
+            "source": source,
+            "withdrawn": withdrawn,
             "chunks": len(chunks),
             "ingested": ingested,
             "failed": len(chunks) - ingested,
+            "replaced": replaced,
+            "older_passages": None if older is None else len(older),
             "pii_scrubbed": pii_counts,
             "metadata": doc.get("metadata", {}),
         }
     finally:
         os.unlink(tmp_path)
+
+
+@router.delete("/documents")
+async def delete_document(
+    creator: str = Query(min_length=1, max_length=MAX_NAME_CHARS),
+    source: str = Query(min_length=1, max_length=MAX_SOURCE_CHARS),
+):
+    """Remove every passage stored under *creator* and *source*.
+
+    ``source`` is what search results and the upload response show: a file name,
+    or the address of a scraped article.
+    """
+    try:
+        async with changing(creator, source):
+            ids = await asyncio.to_thread(qdrant_client.stored_ids, creator, source)
+            if not ids:
+                raise HTTPException(
+                    status_code=404, detail="Nothing is stored under this creator and source")
+            await asyncio.to_thread(qdrant_client.delete_points, ids)
+    except BackendUnavailable:
+        raise HTTPException(status_code=503, detail=(
+            "The document could not be removed. Check that Qdrant is reachable; "
+            "retrying is safe."
+        ))
+    return {"creator": creator, "source": source, "deleted": len(ids)}
 
 
 # --- Blog scraping ---
@@ -241,7 +315,10 @@ async def trigger_blog_scrape(req: BlogScrapeRequest):
 @router.get("/sources")
 async def list_sources():
     """List all configured blog/content sources."""
-    sources = load_sources()
+    try:
+        sources = load_sources()
+    except SourcesUnreadable as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
     return {"sources": sources, "count": len(sources)}
 
 
@@ -249,12 +326,16 @@ async def list_sources():
 async def create_source(req: AddSourceRequest):
     """Add a new blog/content source."""
     await _require_public_url(req.url)
-    entry = add_source(
-        url=req.url,
-        name=req.name,
-        creator=req.creator,
-        strategy=req.strategy,
-    )
+    try:
+        entry = add_source(
+            url=req.url,
+            name=req.name,
+            creator=req.creator,
+            strategy=req.strategy,
+        )
+    except SourcesUnreadable as exc:
+        raise HTTPException(
+            status_code=500, detail=f"{exc}. Repair or remove it in the data folder first.")
     return {"source": entry, "message": "Source added successfully"}
 
 
@@ -269,7 +350,7 @@ async def upload_conversation(
 ):
     """Upload and mine a conversation file (Claude, ChatGPT, Slack, JSONL, MD)."""
     content = await _read_upload(file)
-    text = content.decode("utf-8", errors="replace")
+    text = content.decode("utf-8-sig", errors="replace")
 
     if not text.strip():
         raise HTTPException(status_code=400, detail="File is empty")
@@ -306,7 +387,7 @@ async def auto_capture(req: AutoCaptureRequest):
 
     Accepts a list of messages and ingests them into the knowledge base.
     """
-    global _auto_capture_enabled, _auto_capture_stats
+    global _auto_capture_stats
 
     if not req.messages:
         return {"captured": 0, "message": "No messages to capture"}
@@ -326,7 +407,7 @@ async def auto_capture(req: AutoCaptureRequest):
         raise HTTPException(status_code=413, detail=str(too_large()))
 
     # PII scrub
-    scrubbed, pii_counts = scrub_pii(combined_text)
+    scrubbed, pii_counts = await asyncio.to_thread(scrub_pii, combined_text)
 
     # Chunk and ingest
     chunks = chunk_text(scrubbed)

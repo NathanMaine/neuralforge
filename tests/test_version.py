@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 import forge
+from forge.ingest.blog_scraper import _HEADERS
 from forge.mcp.server import handle_request
 
 
@@ -16,3 +17,7 @@ async def test_mcp_reports_the_package_version():
 def test_web_footer_names_the_package_version():
     page = Path(__file__).resolve().parents[1] / "web" / "index.html"
     assert f"NeuralForge v{forge.__version__} |" in page.read_text()
+
+
+def test_scraper_user_agent_names_the_package_version():
+    assert _HEADERS["User-Agent"].startswith(f"NeuralForge/{forge.__version__} ")

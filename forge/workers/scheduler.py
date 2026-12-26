@@ -25,7 +25,9 @@ def get_scheduler() -> AsyncIOScheduler:
     """
     global _scheduler
     if _scheduler is None:
-        _scheduler = AsyncIOScheduler()
+        # By default a job that starts a second late is dropped without running.
+        _scheduler = AsyncIOScheduler(
+            job_defaults={"misfire_grace_time": 3600, "coalesce": True})
     return _scheduler
 
 

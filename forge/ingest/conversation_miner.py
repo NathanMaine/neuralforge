@@ -1,13 +1,17 @@
 """Conversation miner -- extract knowledge from chat transcripts.
 
-Supports Claude, ChatGPT, Slack, JSONL, and generic markdown formats.
+Supports Claude, ChatGPT and Slack, as text or as exported JSON, plus JSONL
+and generic markdown.
 Detects format automatically, normalizes to a common structure,
 classifies chunks, extracts entities and graph edges, and ingests
 via the batch upserter with PII scrubbing.
 """
+import asyncio
 import json
 import logging
 import re
+from collections import Counter
+from collections.abc import Iterator
 from typing import Optional
 
 from forge.core.utils import content_hash, now_iso
@@ -26,8 +30,24 @@ logger = logging.getLogger(__name__)
 # {role: str, content: str, timestamp: Optional[str]}
 
 
+# Indentation only: "^\\s*" also crosses newlines, which takes quadratic time
+# on a run of blank lines and stalls the server.
+_SPEAKER = re.compile(r"^[^\S\n]*(Human|User|Assistant|ChatGPT|GPT|System)[^\S\n]*:", re.MULTILINE)
+_ROLES = {"human": "user", "user": "user", "system": "system"}  # the rest: the assistant
+
+# "<@U12345> text" or "Alice Smith [10:30 AM] text"
+_SLACK_AUTHOR = re.compile(
+    r"^(?:<@([A-Z0-9]+)>|([\w.'-]+(?: [\w.'-]+){0,3})[^\S\n]*"
+    r"\[(\d{1,2}:\d{2}(?:[^\S\n]*[AaPp][Mm])?)\])",
+    re.MULTILINE,
+)
+
+
 def detect_format(text: str) -> str:
     """Detect the conversation format from raw text.
+
+    A format is only chosen when the text really has two sides, because
+    ordinary notes can hold a line such as ``System: Debian``.
 
     Parameters
     ----------
@@ -38,38 +58,24 @@ def detect_format(text: str) -> str:
     -------
     str
         One of ``'claude'``, ``'chatgpt'``, ``'slack'``,
-        ``'jsonl'``, ``'markdown'``.
+        ``'jsonl'``, ``'json'``, ``'markdown'``.
     """
     if not text or not text.strip():
         return "markdown"
 
     # JSONL: lines of JSON objects
-    lines = text.strip().splitlines()
-    first_line = lines[0].strip()
-    if first_line.startswith("{"):
-        try:
-            obj = json.loads(first_line)
-            if isinstance(obj, dict):
-                return "jsonl"
-        except json.JSONDecodeError:
-            pass
+    first_line = text.lstrip().split("\n", 1)[0].strip()
+    if first_line.startswith("{") and isinstance(_load_json(first_line), dict):
+        return "jsonl"
+    if _load_json(text) is not None:
+        return "json"
 
-    # Claude format: "Human:" / "Assistant:" pairs
-    # Indentation only: "^\s*" also crosses newlines, which takes quadratic
-    # time on a run of blank lines and stalls the server.
-    if re.search(r"^[^\S\n]*(Human|Assistant)\s*:", text, re.MULTILINE):
-        return "claude"
+    speakers = {label.lower() for label in _SPEAKER.findall(text)}
+    if speakers & {"human", "user"} and speakers & {"assistant", "chatgpt", "gpt"}:
+        return "claude" if speakers & {"human", "assistant"} else "chatgpt"
 
-    # ChatGPT format: "User:" / "ChatGPT:" or "GPT:" pairs
-    if re.search(
-        r"^[^\S\n]*(User|ChatGPT|GPT|System)\s*:", text, re.MULTILINE
-    ):
-        return "chatgpt"
-
-    # Slack format: timestamps with usernames like "<@U12345>" or "username [10:30 AM]"
-    if re.search(
-        r"<@[A-Z0-9]+>|^\w+\s*\[\d{1,2}:\d{2}", text, re.MULTILINE
-    ):
+    first = _SLACK_AUTHOR.search(text)
+    if first and (not text[:first.start()].strip() or _SLACK_AUTHOR.search(text, first.end())):
         return "slack"
 
     return "markdown"
@@ -80,106 +86,150 @@ def detect_format(text: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _normalize_claude(text: str) -> list[dict]:
-    """Parse Claude-style Human:/Assistant: conversation."""
-    messages: list[dict] = []
-    pattern = re.compile(r"^(Human|Assistant)\s*:\s*", re.MULTILINE)
-    parts = pattern.split(text)
-
-    # parts alternates: prefix, role, content, role, content, ...
-    i = 1
-    while i < len(parts) - 1:
-        role = parts[i].strip().lower()
-        content = parts[i + 1].strip()
-        if role == "human":
-            role = "user"
-        elif role == "assistant":
-            role = "assistant"
-        if content:
-            messages.append({"role": role, "content": content, "timestamp": None})
-        i += 2
-
-    return messages
+def _split_at(pattern: re.Pattern, text: str) -> Iterator[tuple[Optional[re.Match], str]]:
+    """Cut *text* at each match: what comes before the first, then each with its text."""
+    match, start = None, 0
+    for following in pattern.finditer(text):
+        yield match, text[start:following.start()].strip()
+        match, start = following, following.end()
+    yield match, text[start:].strip()
 
 
-def _normalize_chatgpt(text: str) -> list[dict]:
-    """Parse ChatGPT-style User:/ChatGPT: conversation."""
-    messages: list[dict] = []
-    pattern = re.compile(
-        r"^(User|ChatGPT|GPT|System)\s*:\s*", re.MULTILINE
-    )
-    parts = pattern.split(text)
-
-    i = 1
-    while i < len(parts) - 1:
-        role = parts[i].strip().lower()
-        content = parts[i + 1].strip()
-        if role in ("chatgpt", "gpt"):
-            role = "assistant"
-        elif role == "user":
-            role = "user"
-        elif role == "system":
-            role = "system"
-        if content:
-            messages.append({"role": role, "content": content, "timestamp": None})
-        i += 2
-
-    return messages
+def _normalize_labelled(text: str) -> list[dict]:
+    """Parse "Human:" / "Assistant:" or "User:" / "ChatGPT:" turns."""
+    if not _SPEAKER.search(text):
+        return []
+    return [
+        {
+            "role": _ROLES.get(match.group(1).lower(), "assistant") if match else "user",
+            "content": content,
+            "timestamp": None,
+        }
+        for match, content in _split_at(_SPEAKER, text) if content
+    ]
 
 
 def _normalize_slack(text: str) -> list[dict]:
     """Parse Slack-style conversation with usernames and timestamps."""
+    if not _SLACK_AUTHOR.search(text):
+        return []
+    return [
+        {
+            "role": "user",
+            "content": content,
+            "timestamp": match.group(3) if match else None,
+            "username": (match.group(1) or match.group(2)) if match else "",
+        }
+        for match, content in _split_at(_SLACK_AUTHOR, text) if content
+    ]
+
+
+def _load_json(text: str):
+    """The JSON value *text* holds, or None when it is not JSON."""
+    if text.lstrip()[:1] not in ("{", "["):
+        return None
+    try:
+        return json.loads(text)
+    except RecursionError:
+        return []  # JSON, but nested deeper than any conversation
+    except ValueError:
+        return None
+
+
+_MAX_NESTING = 20  # exports use about five levels
+_SPEAKER_KEYS = ("role", "sender", "author", "user", "username", "bot_id")
+
+
+def _json_text(content, depth: int = 0) -> str:
+    """The text of a message, which exports keep as a string, a list or an object."""
+    if isinstance(content, str):
+        return content.strip()
+    if depth > _MAX_NESTING:
+        return ""
+    if isinstance(content, list):
+        return "\n".join(filter(None, (_json_text(item, depth + 1) for item in content)))
+    if isinstance(content, dict):
+        for key in ("parts", "text", "content", "elements"):
+            if content.get(key):
+                return _json_text(content[key], depth + 1)
+    return ""
+
+
+def _message_text(value: dict) -> str:
+    """Everything a message says: its text, or Slack's blocks, and what is attached."""
+    said = next(filter(None, (
+        _json_text(value.get(key)) for key in ("content", "text", "message", "blocks"))), "")
+    attached = value.get("attachments")
+    texts = [said]
+    for item in attached if isinstance(attached, list) else []:
+        if isinstance(item, dict):
+            texts += [_json_text(item.get("title")),
+                      _json_text(item.get("extracted_content") or item.get("text") or item.get("fallback"))]
+    return "\n".join(filter(None, texts))
+
+
+def _messages_in(value, depth: int = 0) -> Iterator[Optional[dict]]:
+    """Every message in a decoded export: ChatGPT's, Claude's, Slack's or a plain list.
+
+    None stands for an entry that could not be read as a message.
+    """
+    if isinstance(value, list) and depth <= _MAX_NESTING:
+        for item in value:
+            yield from _messages_in(item, depth + 1)
+        return
+    if not isinstance(value, dict) or depth > _MAX_NESTING:
+        yield None
+        return
+    if isinstance(value.get("mapping"), dict):  # ChatGPT: a tree whose root holds no message
+        nodes = [n.get("message") if isinstance(n, dict) else n for n in value["mapping"].values()]
+        yield from _messages_in([message for message in nodes if message is not None], depth + 1)
+        return
+    for wrapper in ("chat_messages", "messages", "message"):
+        if isinstance(value.get(wrapper), (list, dict)):
+            if isinstance(value.get("system"), str):
+                yield from _messages_in({"role": "system", "content": value["system"]}, depth + 1)
+            yield from _messages_in(value[wrapper], depth + 1)
+            return
+    content = _message_text(value)
+    if not content:
+        yield None
+        return
+    author = value.get("author")
+    role = value.get("role") or value.get("sender") or (
+        author.get("role") if isinstance(author, dict) else None) or "user"
+    yield {
+        "role": "user" if role == "human" else str(role),
+        "content": content,
+        "timestamp": value.get("timestamp") or value.get("created_at") or value.get("create_time"),
+        "speaker": any(value.get(key) for key in _SPEAKER_KEYS),
+    }
+
+
+def _read_json(text: str) -> tuple[list[dict], int]:
+    """Parse one JSON value, and count the entries that are not messages.
+
+    Nothing is a message unless someone says something in the file: a record
+    that happens to have a ``text`` field would lose its other fields.
+    """
+    found = list(_messages_in(_load_json(text)))
+    messages = [message for message in found if message]
+    if not any([message.pop("speaker") for message in messages]):
+        return [], len(found)
+    return messages, len(found) - len(messages)
+
+
+def _read_jsonl(text: str) -> tuple[list[dict], int]:
+    """Parse JSONL, one JSON value per line, and count the entries that are not messages."""
     messages: list[dict] = []
-    # Pattern: "username [HH:MM AM/PM]" or "<@USERID> text"
-    pattern = re.compile(
-        r"^(\w+)\s*\[(\d{1,2}:\d{2}\s*(?:AM|PM)?)\]\s*(.+?)$|"
-        r"<@([A-Z0-9]+)>\s*(.+?)$",
-        re.MULTILINE,
-    )
-    for match in pattern.finditer(text):
-        if match.group(1):
-            username = match.group(1)
-            timestamp = match.group(2)
-            content = match.group(3).strip()
-        else:
-            username = match.group(4)
-            timestamp = None
-            content = match.group(5).strip()
-
-        if content:
-            messages.append({
-                "role": "user",
-                "content": content,
-                "timestamp": timestamp,
-                "username": username,
-            })
-
-    return messages
-
-
-def _normalize_jsonl(text: str) -> list[dict]:
-    """Parse JSONL conversation (one JSON object per line)."""
-    messages: list[dict] = []
-    for line in text.strip().splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-            if not isinstance(obj, dict):
-                continue
-            role = obj.get("role", "user")
-            content = obj.get("content", obj.get("text", obj.get("message", "")))
-            if content:
-                messages.append({
-                    "role": role,
-                    "content": str(content),
-                    "timestamp": obj.get("timestamp"),
-                })
-        except json.JSONDecodeError:
-            continue
-
-    return messages
+    unread = 0
+    # Not splitlines(): it also cuts at characters that JSON allows inside a string.
+    for line in filter(str.strip, text.split("\n")):
+        found = list(_messages_in(_load_json(line)))
+        for message in filter(None, found):
+            message.pop("speaker")
+            messages.append(message)
+        unread += found.count(None)
+    return messages, unread
 
 
 def _normalize_markdown(text: str) -> list[dict]:
@@ -187,6 +237,19 @@ def _normalize_markdown(text: str) -> list[dict]:
     if not text or not text.strip():
         return []
     return [{"role": "user", "content": text.strip(), "timestamp": None}]
+
+
+def _read(text: str, fmt: str) -> tuple[list[dict], int]:
+    """The messages in *text*, and how many entries of an export held none."""
+    if fmt == "jsonl":
+        return _read_jsonl(text)
+    if fmt == "json":
+        return _read_json(text)
+    if fmt in ("claude", "chatgpt"):
+        return _normalize_labelled(text), 0
+    if fmt == "slack":
+        return _normalize_slack(text), 0
+    return _normalize_markdown(text), 0
 
 
 def normalize_conversation(text: str, fmt: Optional[str] = None) -> list[dict]:
@@ -208,19 +271,7 @@ def normalize_conversation(text: str, fmt: Optional[str] = None) -> list[dict]:
     if not text or not text.strip():
         return []
 
-    if fmt is None:
-        fmt = detect_format(text)
-
-    normalizers = {
-        "claude": _normalize_claude,
-        "chatgpt": _normalize_chatgpt,
-        "slack": _normalize_slack,
-        "jsonl": _normalize_jsonl,
-        "markdown": _normalize_markdown,
-    }
-
-    normalizer = normalizers.get(fmt, _normalize_markdown)
-    return normalizer(text)
+    return _read(text, fmt or detect_format(text))[0]
 
 
 # ---------------------------------------------------------------------------
@@ -445,14 +496,15 @@ async def mine_conversation(
     Returns
     -------
     dict
-        Summary with ``format``, ``messages``, ``chunks``,
-        ``ingested``, ``entities``, ``edges``, and ``classifications``
-        keys.
+        Summary with ``format``, ``messages``, ``unread`` (entries of an
+        export that held no message), ``chunks``, ``ingested``, ``entities``, ``edges``,
+        and ``classifications`` keys.
     """
     if not text or not text.strip():
         return {
             "format": "unknown",
             "messages": 0,
+            "unread": 0,
             "chunks": 0,
             "ingested": 0,
             "entities": {},
@@ -460,41 +512,8 @@ async def mine_conversation(
             "classifications": {},
         }
 
-    # Detect and normalize
-    detected_format = fmt or detect_format(text)
-    messages = normalize_conversation(text, fmt=detected_format)
-
-    if not messages:
-        return {
-            "format": detected_format,
-            "messages": 0,
-            "chunks": 0,
-            "ingested": 0,
-            "entities": {},
-            "edges": 0,
-            "classifications": {},
-        }
-
-    # Combine message content for processing
-    combined_text = "\n\n".join(msg["content"] for msg in messages)
-
-    # PII scrub
-    scrubbed_text, pii_counts = scrub_pii(combined_text)
-    if pii_counts:
-        logger.info("Scrubbed PII from conversation: %s", pii_counts)
-
-    # Chunk
-    chunks = chunk_text(scrubbed_text)
-
-    # Classify each chunk
-    classifications: dict[str, int] = {}
-    for chunk in chunks:
-        chunk_type = classify_chunk(chunk)
-        classifications[chunk_type] = classifications.get(chunk_type, 0) + 1
-
-    # Extract entities and edges
-    entities = extract_entities(scrubbed_text)
-    edges = extract_edges(messages, creator=creator)
+    # Reading a large export takes seconds, so not on the event loop.
+    mined, chunks = await asyncio.to_thread(_mine, text, creator, fmt)
 
     # Ingest
     ingested = 0
@@ -502,17 +521,30 @@ async def mine_conversation(
         ingested = await ingest_chunks(
             chunks=chunks,
             creator=creator,
-            title=title or f"Conversation ({detected_format})",
+            title=title or f"Conversation ({mined['format']})",
             source=source,
             source_type="conversation",
         )
 
+    return {**mined, "ingested": ingested}
+
+
+def _mine(text: str, creator: str, fmt: Optional[str]) -> tuple[dict, list[str]]:
+    """Read, mask and analyse a conversation; return the summary and the chunks to store."""
+    detected_format = fmt or detect_format(text)
+    messages, unread = _read(text, detected_format)
+
+    scrubbed_text, pii_counts = scrub_pii("\n\n".join(msg["content"] for msg in messages))
+    if pii_counts:
+        logger.info("Scrubbed PII from conversation: %s", pii_counts)
+
+    chunks = chunk_text(scrubbed_text) if messages else []
     return {
         "format": detected_format,
         "messages": len(messages),
+        "unread": unread,
         "chunks": len(chunks),
-        "ingested": ingested,
-        "entities": entities,
-        "edges": len(edges),
-        "classifications": classifications,
-    }
+        "entities": extract_entities(scrubbed_text),
+        "edges": len(extract_edges(messages, creator=creator)),
+        "classifications": dict(Counter(map(classify_chunk, chunks))),
+    }, chunks

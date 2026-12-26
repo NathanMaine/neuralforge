@@ -7,6 +7,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from forge import config
 from forge.api.routes import proxy, search
 from forge.core import embeddings, qdrant_client
 from forge.mcp import tools
@@ -93,6 +94,45 @@ def test_health_is_degraded_when_qdrant_is_unreachable():
     with patch("forge.core.qdrant_client.get_status", return_value="red"):
         body = TestClient(app).get("/health").json()
     assert body["status"] == "degraded"
+
+
+@pytest.fixture
+def servers():
+    """Stand-ins for Triton and the model server; put a name in *down* to stop it."""
+    down: set[str] = set()
+
+    def respond(request):
+        name = {"triton": "embeddings", "nim": "model"}[request.url.host]
+        if name in down:
+            raise httpx.ConnectError("refused", request=request)
+        ready = {"embeddings": "/v2/health/ready", "model": "/v1/models"}[name]
+        return httpx.Response(200 if request.url.path == ready else 404)
+
+    real = httpx.AsyncClient
+    with patch.object(config, "TRITON_URL", "http://triton"), \
+         patch.object(config, "NIM_URL", "http://nim"), \
+         patch("forge.core.qdrant_client.get_status", return_value="green"), \
+         patch("forge.api.main.httpx.AsyncClient",
+               lambda **kw: real(transport=httpx.MockTransport(respond), **kw)):
+        yield down
+
+
+def test_health_covers_every_backend_a_chat_needs(servers):
+    from forge.api.main import app
+
+    body = TestClient(app).get("/health").json()
+    assert body["status"] == "healthy"
+    assert body["services"]["embeddings"] == body["services"]["model"] == "up"
+
+
+@pytest.mark.parametrize("name", ["embeddings", "model"])
+def test_health_is_degraded_when_a_model_server_is_down(servers, name):
+    from forge.api.main import app
+
+    servers.add(name)
+    body = TestClient(app).get("/health").json()
+    assert body["status"] == "degraded"
+    assert body["services"][name] == "down"
 
 
 def test_status_of_a_fresh_install_is_not_red():

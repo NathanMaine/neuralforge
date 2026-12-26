@@ -4,7 +4,7 @@ Supports both single and batch JSON-RPC requests at POST /mcp.
 """
 import logging
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
 from forge.mcp.server import (
@@ -41,12 +41,12 @@ async def mcp_endpoint(request: Request):
                 status_code=200,
             )
         responses = await handle_batch(body)
-        return JSONResponse(content=responses, status_code=200)
+        return JSONResponse(content=responses) if responses else Response(status_code=202)
 
     # Single request
     if isinstance(body, dict):
         response = await handle_request(body)
-        return JSONResponse(content=response, status_code=200)
+        return JSONResponse(content=response) if response else Response(status_code=202)
 
     return JSONResponse(
         content=_error_response(None, INVALID_REQUEST, "Expected object or array"),

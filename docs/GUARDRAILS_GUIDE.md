@@ -29,7 +29,7 @@ flowchart LR
 |:---|:---|:---|
 | `mask pii input` | Input | Replaces email, US phone, SSN, card and IP address patterns with `[REDACTED]` before the model sees the message |
 | `self check input` | Input | Asks the model whether the message tries to override or reveal its instructions, drop its rules, or get help seriously harming people |
-| `check attribution` | Output | If the answer credits a person who is not an expert node in the graph, appends a caution |
+| `check attribution` | Output | If the answer credits a person who is neither an expert node in the graph nor named in the passages the model was given, adds a caution: after the answer, or in `neuralforge_provenance.caution` when the request asked for JSON |
 
 The input check judges only the latest user message, and that message must contain text: a request without one gets `400`. Earlier turns are not judged.
 

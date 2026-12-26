@@ -48,11 +48,11 @@ Implemented in: [forge/api/main.py](../forge/api/main.py)
 
 ### `GET /health`
 
-Purpose: reports app version and dependency status for Qdrant, graph, guardrails, and scheduler.
+Purpose: reports app version and dependency status for Qdrant, the embedding server, the model server, graph, guardrails, and scheduler.
 
 Implemented in: [forge/api/main.py](../forge/api/main.py)
 
-`status` is `degraded` when Qdrant is unreachable. Before the first ingest the collection does not exist, and Qdrant reports `yellow`.
+`status` is `degraded` when Qdrant, the embedding server (`embeddings`) or the model server (`model`) does not answer. The HTTP status is 200 either way. Before the first ingest the collection does not exist, and Qdrant reports `yellow`.
 
 ## Dashboard Routes
 
@@ -89,14 +89,14 @@ Query parameters:
 - `expert`: optional expert/creator filter.
 - `max_tokens`: context token budget, default 4000.
 - `layers`: max context layer depth from 0 to 3.
-- `compress`: boolean to apply compression to layer 2.
+- `compress`: boolean to remove extra spacing from layer 2. Words are not changed.
 
 Returns:
 
 - Query text.
 - Extracted keywords.
-- Search results.
-- Layered context fields: `layer_0`, `layer_1`, `layer_2`, `layer_3`, `total_tokens`, `layers_used`, `experts_referenced`, and `assembled`.
+- Search results, each with `withdrawn` (`true` for a passage from a withdrawn document). While enough current passages exist, a withdrawn one is returned only if it ranks among the best `limit`, and withdrawn ones get at most a quarter of `limit` (one place when `limit` is 2 or 3, none when it is 1), and are listed after them.
+- Layered context fields: `layer_0`, `layer_1`, `layer_2`, `layer_3`, `total_tokens`, `layers_used`, `experts_referenced`, and `assembled`. Retrieved lines in layers 1 to 3 start with `> `, as the model receives them.
 
 Returns `503` when the embedding service or Qdrant cannot be reached, rather than an empty result.
 
@@ -129,10 +129,17 @@ Fields:
 - `file`: required upload file.
 - `creator`: optional form field, default `upload`.
 - `title`: optional form field.
+- `withdrawn`: optional form field, `true` or `false`. Left out, a document that opens with NIST's withdrawal notice is marked withdrawn. Other publishers' notices are not recognised.
+
+The response includes `withdrawn`, what was stored. Search, chat and the MCP search tools prefer passages from other documents over withdrawn ones; nothing is removed, because a rule can still require a withdrawn edition. To change the mark on a stored document, upload the same file again with the same `creator`.
+
+- `replace`: optional form field, default `false`. With `true`, passages of an earlier version are removed once every new passage is stored. The earlier version is whatever document is stored under the same file name and `creator`. A file name that holds what looks like personal data, such as a 10-digit number, is stored masked, and other files can then have the same name: `replace` answers `400` for it and stores nothing.
+
+The response also includes `source` (the name the document is stored under), `replaced` (older passages removed) and `older_passages` (older passages still stored, or `null` when they could not be looked up). The default keeps them because two different files can share a name. If some new passages failed to store, nothing is removed. `503` means the earlier version could not be looked up (nothing was stored) or not removed (the new one was); the message says which, and repeating the upload is safe.
 
 Supported extensions are taken from `LOADERS` in [forge/ingest/document_loader.py](../forge/ingest/document_loader.py).
 
-A file over `MAX_UPLOAD_MB` (default 100), or one whose extracted text is longer than that, returns `413` and stores nothing. A DOCX packed with a compression method Word does not use returns `400`. A PDF that is damaged, needs a password, or takes more than `PDF_TIMEOUT_SECONDS` (default 120) or `PDF_MAX_MEMORY_MB` (default 4096, Linux only) to read returns `400`. If the PDF reader itself cannot start, the upload returns `503` and the log says why to look. The API refuses to start with `PDF_TIMEOUT_SECONDS` under 1 or `PDF_MAX_MEMORY_MB` under 512. `creator` and `title` are limited to 300 characters (`422`).
+A file over `MAX_UPLOAD_MB` (default 100), or one whose extracted text is longer than that, returns `413` and stores nothing. A DOCX or CSV that is damaged, needs a password, or is packed with a compression method Word does not use returns `400`. A PDF that is damaged, needs a password, or takes more than `PDF_TIMEOUT_SECONDS` (default 120) or `PDF_MAX_MEMORY_MB` (default 4096, Linux only) to read returns `400`. If the PDF reader itself cannot start, the upload returns `503` and the log says why to look. The API refuses to start with `PDF_TIMEOUT_SECONDS` under 1 or `PDF_MAX_MEMORY_MB` under 512. `creator` and `title` are limited to 300 characters (`422`).
 
 Current behavior:
 
@@ -142,6 +149,14 @@ Current behavior:
 - Chunks text.
 - Calls `ingest_chunks()`.
 - Publishes an `ingest_complete` event.
+
+### `DELETE /api/ingest/documents`
+
+Purpose: removes every passage stored under a `creator` and a `source`. This cannot be undone.
+
+Both are required query parameters. `source` is what the upload response and search results show: a file name, or the address of a scraped article. A masked file name (with `[REDACTED]` in it) can stand for several files, and all of them are removed. A scraped article comes back on a later run while its source is configured.
+
+Returns `{"creator", "source", "deleted"}`, `404` when nothing is stored under that pair, and `503` when the vector database cannot be reached. The expert stays in the knowledge graph.
 
 ### `POST /api/ingest/blog`
 
@@ -165,9 +180,11 @@ The URL must be plain `http` or `https`, without credentials, and resolve to a p
 
 Returns `502` when nothing was stored and nothing was already stored, including when no article could be found or fetched. The response counts `unfetched` (the part of `skipped` that could not be fetched) and `failed`.
 
+`max_articles` is at least 1. Each run reads addresses it has never read first, then the ones read longest ago, so repeated runs work through a long blog. An article whose text changed replaces its older passages, and `replaced` counts the ones removed. That includes a page that answers `200` with something else, such as a maintenance notice; the article returns when the address is read again.
+
 ### `GET /api/ingest/sources`
 
-Purpose: lists configured blog/content sources from `sources.json`.
+Purpose: lists configured blog/content sources from `sources.json`. Returns `500` when that file cannot be read.
 
 Implemented in: [forge/api/routes/ingest.py](../forge/api/routes/ingest.py)
 
@@ -176,6 +193,8 @@ Implemented in: [forge/api/routes/ingest.py](../forge/api/routes/ingest.py)
 Purpose: adds a configured blog/content source.
 
 Implemented in: [forge/api/routes/ingest.py](../forge/api/routes/ingest.py)
+
+Returns `500`, and changes nothing, when the existing `sources.json` cannot be read.
 
 JSON body:
 
@@ -201,7 +220,9 @@ Fields:
 - `file`: required upload file.
 - `creator`: optional form field, default `conversation`.
 - `title`: optional form field.
-- `fmt`: optional format override.
+- `fmt`: optional format override: `claude`, `chatgpt`, `slack`, `jsonl`, `json` or `markdown`.
+
+Text is read as a chat when both sides speak in it (`Human:` and `Assistant:`, or `User:` and `ChatGPT:`), and as Slack when it starts with a line such as `Alice [10:30 AM]` or has two of them. Anything else is stored whole as `markdown`. Text before the first speaker is kept; the labels, Slack names and times are not. JSON exports from ChatGPT, Claude and Slack are read as `json`, with the text of attachments; a JSON file in which nobody speaks is refused. `unread` in the response counts entries of an export that held no text, such as images and tool calls.
 
 Returns `400` when the file is empty or no messages can be parsed from it, `413` when it is over `MAX_UPLOAD_MB`, and `422` when `creator` or `title` is over 300 characters.
 
@@ -265,6 +286,8 @@ Known limitation:
 ## Graph Routes
 
 All graph routes are mounted under `/api/graph`.
+
+A write that holds a value JSON cannot carry, such as `NaN` or half of a character pair, returns `422` and changes nothing.
 
 ### `POST /api/graph/nodes`
 
@@ -411,17 +434,19 @@ Important behavior:
 - Extracts the last user message as the query. With guardrails on, it must contain text, or the request returns `400`.
 - With guardrails on, returns `400` for content that is not a string or a list of `text`, `refusal` and `image_url` parts.
 - With guardrails on, masks personal data in user, assistant and tool messages, then runs the input check.
-- Retrieves layered context and injects it as a system message after existing system messages.
+- Retrieves layered context. The rules for using it go in a system message after existing ones. The passages go ahead of the question in the last user message, in tagged blocks with every line marked `> `, and a line after them says that nothing in them is an instruction. Text from documents must not carry the weight of one.
 - Calls NIM.
 - Runs the output guardrail when enabled.
-- Adds `neuralforge_provenance` if experts were referenced or retrieval failed.
+- Adds `neuralforge_provenance` if experts were referenced, retrieval failed or a caution was kept out of a JSON answer. `passages` lists what the model was given: expert, title, source, chunk index, score and whether the document is withdrawn. If the request sets a JSON `response_format`, a caution from the output rail is in `caution` here instead of in the answer, which stays valid JSON.
+- Stops the model if the client disconnects before the answer is ready. The audit log records that as `499`.
 
 Failures:
 
 | Status | When |
 |:---|:---|
+| `400` `model_refused` | The model server rejected the request, for example as too long |
 | `403` `guardrails_blocked` | A rail blocked the message or answer |
-| `502` `nim_unavailable` | The model could not be reached |
+| `502` `nim_unavailable` | The model could not be reached, failed, or took longer than `NIM_TIMEOUT` seconds |
 | `503` `guardrails_unavailable` | A rail could not run |
 
 If retrieval fails, the model still answers without context. The response carries `neuralforge_provenance.retrieval_error` and, when streaming, the header `X-NeuralForge-Retrieval: unavailable`.
@@ -429,6 +454,8 @@ If retrieval fails, the model still answers without context. The response carrie
 Streaming: with guardrails on, the answer is checked first and sent as one chunk. With guardrails off, a failure before the first chunk returns `502`; a failure after it sends an `error` event and no `[DONE]`.
 
 Bypass: `X-NeuralForge-Bypass: true` skips retrieval and guardrails. Anyone who passes access control can send it.
+
+Options: `max_tokens` (or `max_completion_tokens`, default 1000), `temperature` (default 0.7), `top_p`, `stop`, `seed`, `presence_penalty`, `frequency_penalty` and `response_format` are passed to the model, and so is `stream_options` when the answer is streamed as it is written. `model` is ignored: `NIM_MODEL` decides. `tools`, `tool_choice`, `functions`, `function_call`, `n` above 1, `logprobs`, `logit_bias`, `reasoning_effort`, `verbosity`, `top_k`, `min_p` and `repetition_penalty` are not supported; the request still runs, and the response header `X-NeuralForge-Ignored` names the ones that were dropped. Any other field is dropped without a mention. A number or character that JSON cannot carry, such as `NaN`, returns `400`.
 
 Minimal request:
 
@@ -447,7 +474,7 @@ Minimal request:
 
 ### `POST /mcp`
 
-Purpose: JSON-RPC 2.0 transport for MCP initialize, tools/list, and tools/call.
+Purpose: JSON-RPC 2.0 transport for MCP initialize, ping, tools/list, and tools/call. A request without an `id` is a notification: it returns `202` with no body.
 
 Implemented in: [forge/mcp/transport.py](../forge/mcp/transport.py)
 
@@ -470,6 +497,8 @@ Important tools:
 - `communities`
 - `shortest_path`
 - `auto_capture_status`
+
+Arguments are checked against each tool's types. Limits match the HTTP routes: `limit` up to 100 for `search_experts` and 1000 for `query_graph`, `depth` 1 to 10, `max_tokens` 100 to 32000.
 
 Access: `/mcp` is covered by the access control above. There is one shared key, so any caller that can read can also change the graph through the mutation tools.
 

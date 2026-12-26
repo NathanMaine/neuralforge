@@ -4,20 +4,66 @@ __pycache__/
 *$py.class
 *.so
 *.egg-info/
-dist/
-build/
 *.egg
 .eggs/
+dist/
+build/
 
 # Virtual environments
 venv/
 .venv/
 env/
+
+# Secrets
 .env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+
+# Private working notes (never publish)
+AUDIT_AND_PLAN.md
+docs/LOCAL_*.md
+docs/RESEARCH.md
+
+# Settings for one machine
+docker-compose.override.yml
+.claude/
+
+# Runtime data
+data/
+jobs/
+logs/
+uploads/
+workspaces/
+*.db
+*.db-*
+*.sqlite*
+*.parquet
+*.log
+
+# Downloaded or locally built model files
+*.onnx
+*.onnx.part
+triton/.*/
+triton/models/embedding/tokenizer.json
+
+# Test and tool output
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.playwright-mcp/
+.pytest_cache/
+.ruff_cache/
+
+# Repository bundles
+*.bundle
 
 # IDE
-.vscode/
 .idea/
+.vscode/
 *.swp
 *.swo
 *~
@@ -26,39 +72,5 @@ env/
 .DS_Store
 Thumbs.db
 
-# Data
-data/
-
-# Downloaded model files
-*.onnx
-*.onnx.part
-triton/.download/
-triton/models/embedding/tokenizer.json
-*.db
-*.sqlite3
-
-# Logs
-*.log
-
-# Secrets
-.env
-.env.*
-!.env.example
-
-# Test / Coverage
-.pytest_cache/
-.coverage
-htmlcov/
-.mypy_cache/
-
 # Notebooks
 .ipynb_checkpoints/
-
-# Benchmarks results (keep structure, ignore outputs)
-benchmarks/results/*.json
-benchmarks/results/*.csv
-
-# Private working notes (never publish)
-docs/LOCAL_*.md
-docs/RESEARCH.md
-triton/.local-models/

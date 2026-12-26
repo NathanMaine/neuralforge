@@ -12,7 +12,6 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/NVIDIA-NIM-76B900?style=for-the-badge&logo=nvidia" alt="NIM">
-  <img src="https://img.shields.io/badge/NVIDIA-TensorRT--LLM-76B900?style=for-the-badge&logo=nvidia" alt="TensorRT-LLM">
   <img src="https://img.shields.io/badge/NVIDIA-Triton-76B900?style=for-the-badge&logo=nvidia" alt="Triton">
   <img src="https://img.shields.io/badge/NVIDIA-NeMo_Guardrails-76B900?style=for-the-badge&logo=nvidia" alt="NeMo Guardrails">
   <img src="https://img.shields.io/badge/NVIDIA-RAPIDS_cuGraph-76B900?style=for-the-badge&logo=nvidia" alt="RAPIDS cuGraph">
@@ -20,6 +19,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/NathanMaine/neuralforge/releases"><img src="https://img.shields.io/github/v/release/NathanMaine/neuralforge?style=flat-square" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/python-3.12-blue?style=flat-square" alt="Python 3.12">
   <img src="https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square" alt="License">
   <img src="https://img.shields.io/badge/status-active_development-green?style=flat-square" alt="Status">
@@ -34,7 +34,7 @@
 <p align="center"><em>Upload documents, search them, ask a local model, and see what gets refused. Recorded against a throwaway local stack with fictional data.
 <a href="docs/demo/videos/neuralforge-walkthrough.mp4">Watch the video (MP4)</a>.</em></p>
 
-> **Status: active development / reference architecture.** Ingestion, retrieval, chat, guardrails and expert discovery have been run end to end on a laptop with a CPU-only Triton and Ollama standing in for NIM ([setup](docs/SETUP_WITHOUT_GPU.md)). Ingestion, retrieval, chat and guardrails have also been run on an NVIDIA DGX Spark, with Triton on the GPU, cuGraph installed, and a model server already on that machine standing in for NIM. The NIM container has **not** been run yet. See [Status and Known Limitations](#status-and-known-limitations).
+> **Status: active development / reference architecture.** Ingestion, retrieval, chat, guardrails and expert discovery have been run end to end on a laptop with a CPU-only Triton and Ollama standing in for NIM ([setup](docs/SETUP_WITHOUT_GPU.md)). On an NVIDIA DGX Spark, ingestion, retrieval, chat and guardrails have been run with Triton on the GPU, cuGraph installed and the bundled NIM container serving Llama 3.1 8B. x86 hosts have not been tried. See [Status and Known Limitations](#status-and-known-limitations).
 
 ## What It Does
 
@@ -59,6 +59,7 @@ NeuralForge stores your documents and blogs as passages attributed to the creato
 | Ingestion | PDFs are read in a separate process with a time limit and, on Linux, a memory limit; uploads are size-limited, and failed storage is reported so a retry is safe. |
 | Control catalogs | In uploaded catalogs each control such as `AC-11 DEVICE LOCK` starts a new passage (very short ones stay with a neighbour, long ones span several), and the document's name is embedded with each passage to help questions that name it. |
 | Retrieval | In chat, weak matches are left out. Among the nearest passages, similarity and keyword ranking take turns, so an exact term can lift a passage that similarity ranked low. |
+| Withdrawn documents | An upload that opens with NIST's withdrawal notice is marked. In a list of four or more, current documents then get at least three of every four places while they last, and the model is told which passages are withdrawn. |
 | Guardrails | With guardrails on, a rail that cannot run fails the request. Only the latest user message is judged, and the `X-NeuralForge-Bypass` header skips the rails. |
 | Privacy | Details joined to a file name by underscores are masked too, and Qdrant no longer reports usage statistics. |
 | GPU | On the GPU, Triton releases the extra memory its arena grew to after each request; cuGraph scores nodes that have no edges. |
@@ -131,7 +132,7 @@ Every request is logged, and every route except `/health` sits behind the access
 | Container | Role | NVIDIA Tech | Port |
 |:---|:---|:---|:---|
 | `neuralforge-api` | Knowledge platform API | RAPIDS cuGraph, NeMo Guardrails | 8090 |
-| `neuralforge-nim` | LLM inference (TensorRT-LLM optimized) | NIM, TensorRT-LLM | 8000 |
+| `neuralforge-nim` | LLM inference, OpenAI-compatible | NIM (the default image serves with vLLM) | 8000 |
 | `neuralforge-triton` | Embeddings | Triton Inference Server | 8001 |
 | `neuralforge-qdrant` | Vector storage | -- | 6333 |
 
@@ -243,7 +244,7 @@ Each screen below is from the recorded run. The data is fictional and the model 
 
 ![Three uploads and their responses](docs/demo/screenshots/02-ingest.png)
 
-**In:** a file and the name of who wrote it. **Guarantee:** in document text, titles and file names, email addresses, US-format phone numbers, dashed SSNs, 16-digit card numbers and most IPv4 addresses are masked before anything is embedded or stored. Creator names, source URLs, the audit log, IPv6, other number formats, names and street addresses are not. **Out:** how many passages were cut, stored and failed, and what was masked.
+**In:** a file and the name of who wrote it. **Guarantee:** in document text, titles, file names and the audit log, email addresses, US-format phone numbers, dashed SSNs, 16-digit card numbers and most IPv4 addresses are masked before anything is embedded or stored. Creator names, source URLs, IPv6, other number formats, names and street addresses are not, and the audit log keeps the address each request came from. **Out:** how many passages were cut, stored and failed, and what was masked.
 
 ### 3. Dashboard
 
@@ -285,28 +286,53 @@ Each screen below is from the recorded run. The data is fictional and the model 
 
 ## Deploy
 
+This needs an NVIDIA GPU (see [Requirements](#requirements)). The default model needs no NVIDIA account or API key.
+
 ```bash
 # 1. Clone
 git clone https://github.com/NathanMaine/neuralforge.git
 cd neuralforge
 
-# 2. Configure
+# 2. Configure (on a DGX Spark, then add the three lines shown below)
 cp .env.example .env
-# Edit .env and add your NGC_API_KEY
 
 # 3. Preflight check
 bash check_env.sh
 
-# 4. Log in to NVIDIA's registry (user name is the literal string $oauthtoken)
-docker login nvcr.io -u '$oauthtoken'
-
-# 5. Download the embedding model and tokenizer (about 550 MB)
+# 4. Download the embedding model and tokenizer (about 550 MB)
+python3 -m venv .venv
+source .venv/bin/activate
 pip install httpx onnx
 python scripts/download_model.py
 
+# 5. Download the language model into the NIM's cache (about 8.5 GB)
+docker compose run --rm --no-deps nim-llm download-to-cache --profiles
+
 # 6. Launch
-docker compose up -d
+docker compose up -d --wait
 ```
+
+Step 5 keeps the model download out of the launch, where a slow connection can outlast the NIM's health check. Steps 5 and 6 also pull the container images and build the app image, about 52 GB on a DGX Spark. The [Quickstart](docs/QUICKSTART.md) covers how to check that each part is ready and what to do if the NIM will not start.
+
+### DGX Spark
+
+The Spark has an ARM CPU, a GPU newer than some of the default images, and memory that the CPU and GPU share. These settings in `.env` were used to run it there:
+
+```
+RAPIDS_IMAGE=nvcr.io/nvidia/rapidsai/base:25.10-cuda13-py3.12
+TRITON_IMAGE=nvcr.io/nvidia/tritonserver:25.10-py3
+NIM_KVCACHE_PERCENT=0.30
+```
+
+- With the default Triton image the first embedding request took 25 s there; with 25.10 it took 1 s. The default RAPIDS image has not been tried on a Spark.
+- `NIM_KVCACHE_PERCENT` limits the share of memory the NIM takes. At 0.30 it used about 34 GB of the Spark's 121 GB.
+- With the model already downloaded, the NIM was ready 116 s after starting.
+- If another model server already holds port 8000, set `NIM_PORT`.
+
+### API keys and licensing
+
+- No NGC key or `docker login` is needed for the default model. NVIDIA's [NIM quickstart](https://docs.nvidia.com/nim/large-language-models/2.1.6/get-started/quickstart.html) says a key is only required for Production Branch models and NIMs released before version 2.0.10. For one of those, set `NGC_API_KEY` in `.env` and run `docker login nvcr.io -u '$oauthtoken'` with the key as the password.
+- NVIDIA says [Developer Program membership covers NIM containers for development and testing](https://developer.nvidia.com/nim), and points to NVIDIA AI Enterprise for production. The NIM prints the license terms for itself and the model; read them before serving real users.
 
 No GPU? See [Setup Without an NVIDIA GPU](docs/SETUP_WITHOUT_GPU.md).
 
@@ -389,7 +415,7 @@ Context is assembled in layers. A chat request uses layers 0 to 2; `/api/search`
 |:---|:---|:---|
 | 0 | System identity | Expert persona + attribution rules |
 | 1 | cuGraph | PageRank rankings + contradiction warnings |
-| 2 | Qdrant + Triton | AAAK-compressed vector search chunks |
+| 2 | Qdrant + Triton | Vector search passages, extra spacing removed |
 | 3 | Deep search | Full uncompressed high-relevance passages |
 
 ---
@@ -456,14 +482,17 @@ Ingested content is scrubbed of the same PII patterns before it is stored.
 
 ## Benchmarks
 
-No benchmark harness is included yet, and no measured results are published. Speed and memory figures elsewhere in the docs are estimates.
+`forge/eval/golden.py` scores retrieval and answers against 60 questions with known answers about public compliance documents. The results are in [Evaluation](docs/EVALUATION.md). They come from a few runs on one machine. The times, sizes and memory figures given for the DGX Spark are single observations from that machine, not benchmarks.
 
 ---
 
 ## Status and Known Limitations
 
-- **NIM container not yet run:** on a DGX Spark the RAPIDS-based image built, the embedding model ran on the GPU in Triton, and cuGraph's PageRank and community results matched networkx on an example graph. Chat used a model server already on that machine; `nim-llm` in the compose file has not been run.
-- **No reranking:** a reranker config is kept in `triton/reranker/` but nothing calls it.
+- **NIM tested on one machine:** the default NIM, `llama-3.1-8b-instruct:2.2.0`, has run on a DGX Spark with `NIM_KVCACHE_PERCENT=0.30`. The smoke test passed and questions about ingested documents were answered. Not tried: x86 hosts and discrete GPUs, the default memory setting, other NIM models, a first start that downloads the model during `docker compose up`, and the discovery job. On the same Spark, cuGraph's PageRank and community results matched networkx on an example graph.
+- **Off-topic questions:** on the one tried, the default 8B model said the context did not cover it and then answered from general knowledge. `GUARDRAILS_TOPIC` is meant to refuse such questions; it has not been tried with this model.
+- **Answer quality needs tuning:** on the 60-question [evaluation set](docs/EVALUATION.md), 37 and 39 answers were fully correct and 9 were wrong in two runs. The simplest setup, the 20 nearest passages and one prompt, got 32 and 33 correct, so the platform's own ranking and layers add only a little. A superseded document that carries no NIST withdrawal notice can still win over a current one, and questions by control number are weak.
+- **Documents can try to steer answers:** retrieved text is marked as quoted and the model is told not to follow it. That stops most planted instructions, [not all](docs/EVALUATION.md#instructions-planted-in-documents).
+- **No reranking:** results are ordered by embedding similarity and keyword match, with no reranker model.
 - **Topic rankings need links:** ingestion does not create concept nodes or expert-to-concept edges.
 - **Sources:** there is no YouTube, arXiv or media transcription ingestion.
 - **Guardrails depend on the model:** the input check needs a model that answers with one word. It judges only the latest user message.
@@ -482,7 +511,7 @@ neuralforge/
     graph/            # cuGraph engine, Parquet store, auto-discovery
     guardrails/       # NeMo Guardrails config + custom actions
     ingest/           # Blog scraper, document loader, chunker, PII scrubber
-    layers/           # Layered context engine + AAAK compression
+    layers/           # Layered context engine + passage compression
     workers/          # Background jobs (discovery, scraping)
     mcp/              # Model Context Protocol integration
   triton/models/      # Triton model repository (embedding)
@@ -503,6 +532,7 @@ neuralforge/
 | [Quickstart](docs/QUICKSTART.md) | Deployment on an NVIDIA GPU |
 | [Setup Without a GPU](docs/SETUP_WITHOUT_GPU.md) | Development and testing on a laptop |
 | [API Contract](docs/CURRENT_API_CONTRACT.md) | Routes, access control, error responses |
+| [Evaluation](docs/EVALUATION.md) | The question set, how to run it, and the results so far |
 | [Ingestion Guide](docs/INGESTION_GUIDE.md) | How to feed your data into NeuralForge |
 | [NVIDIA Stack](docs/NVIDIA_STACK.md) | Why each NVIDIA technology was chosen |
 | [Graph Algorithms](docs/GRAPH_ALGORITHMS.md) | cuGraph operations explained |
@@ -512,11 +542,13 @@ neuralforge/
 
 ## Requirements
 
-- NVIDIA GPU with 16GB+ VRAM (24GB+ recommended)
-- NVIDIA Driver 535+, CUDA 12.5+
-- Docker with NVIDIA Container Toolkit
-- NGC API key ([get one here](https://org.ngc.nvidia.com/setup))
-- 50GB+ free disk space (NIM model cache)
+- NVIDIA GPU with 24 GB or more of memory for the default NIM, per NVIDIA's [catalog page](https://catalog.ngc.nvidia.com/orgs/nim/teams/meta/containers/llama-3.1-8b-instruct)
+- NVIDIA driver 580 or later (same page)
+- Docker with Compose and the NVIDIA Container Toolkit
+- About 60 GB of disk for images and models (70 GB free recommended)
+- Python 3 with `venv`, for the one-time model download
+
+The GPU run used a DGX Spark with driver 595.84, Docker 29.1.3, Compose 5.0.1 and Container Toolkit 1.18.2.
 
 ---
 

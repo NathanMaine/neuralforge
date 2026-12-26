@@ -13,6 +13,7 @@ from forge.config import (
     SEARCH_DEFAULT_LIMIT,
 )
 from forge.core.errors import BackendUnavailable
+from forge.layers.ranker import prefer_current
 
 router = APIRouter(prefix="/api", tags=["search"])
 logger = logging.getLogger(__name__)
@@ -97,24 +98,21 @@ async def search(
 
     engine = get_graph_engine()
 
-    # --- Vector search function ---
-    async def _search_fn(query: str, limit: int = 10, expert: str | None = None):
+    async def _candidates(query: str, limit: int, expert: str | None):
         vec = await embeddings.get_embedding(query)
         if vec is None:
             raise BackendUnavailable("embedding service")
         return await asyncio.to_thread(
-            qdrant_client.search_vectors, vec, limit=limit, expert=expert
+            qdrant_client.search_candidates, vec, limit * SEARCH_CANDIDATE_MULTIPLIER, expert
         )
+
+    # --- Vector search function ---
+    async def _search_fn(query: str, limit: int = 10, expert: str | None = None):
+        return prefer_current(await _candidates(query, limit, expert), limit)
 
     # --- Deep search (more candidates, no compression) ---
     async def _deep_search_fn(query: str, limit: int = 5, expert: str | None = None):
-        vec = await embeddings.get_embedding(query)
-        if vec is None:
-            raise BackendUnavailable("embedding service")
-        candidates = limit * SEARCH_CANDIDATE_MULTIPLIER
-        return await asyncio.to_thread(
-            qdrant_client.search_vectors, vec, limit=candidates, expert=expert
-        )
+        return await _search_fn(query, limit=limit * SEARCH_CANDIDATE_MULTIPLIER, expert=expert)
 
     try:
         # --- Build layered context ---
@@ -129,22 +127,17 @@ async def search(
             deep_search_fn=_deep_search_fn,
         )
 
-        # --- BM25 keyword boost ---
+        # --- BM25 keyword boost, then current documents first ---
         keywords = _extract_keywords(q)
-        bm25_results: list[dict] = []
-        if keywords:
-            candidates = await _search_fn(q, limit=limit * SEARCH_CANDIDATE_MULTIPLIER, expert=expert)
-            bm25_results = rank_by_keywords(candidates, q)[:limit]
-
-        # --- Raw search results (without BM25) ---
-        raw_results = await _search_fn(q, limit=limit, expert=expert)
+        ranked = rank_by_keywords(await _candidates(q, limit, expert), q)
+        results = prefer_current(ranked, limit)
     except BackendUnavailable as exc:
         raise HTTPException(status_code=503, detail=f"Search failed: {exc}")
 
     return {
         "query": q,
         "keywords": keywords,
-        "results": bm25_results if bm25_results else raw_results,
+        "results": results,
         "context": {
             "layer_0": ctx.layer_0,
             "layer_1": ctx.layer_1,

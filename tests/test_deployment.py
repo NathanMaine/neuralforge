@@ -2,6 +2,7 @@
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -23,11 +24,11 @@ def test_qdrant_healthcheck_uses_no_tool_missing_from_the_image():
     assert not re.search(r"\b(curl|wget)\b", command)
 
 
-def test_apt_runs_as_root_and_the_app_does_not():
+def test_installing_runs_as_root_and_the_app_does_not():
     # The RAPIDS base image defaults to the unprivileged "rapids" user.
     instructions = _dockerfile_instructions()
-    apt = next(i for i, ln in enumerate(instructions) if "apt-get" in ln)
-    users_before = [ln for ln in instructions[:apt] if ln.startswith("USER ")]
+    install = next(i for i, ln in enumerate(instructions) if "pip install" in ln)
+    users_before = [ln for ln in instructions[:install] if ln.startswith("USER ")]
     assert users_before and users_before[-1] == "USER root"
     assert [ln for ln in instructions if ln.startswith("USER ")][-1] == "USER rapids"
 
@@ -37,6 +38,20 @@ def test_api_runs_a_single_worker_process():
     # hold a private copy, overwrite each other's files and repeat every job.
     command = next(ln for ln in _dockerfile_instructions() if ln.startswith("CMD ["))
     assert '"--workers", "1"' in command or "--workers" not in command
+
+
+def test_an_open_dashboard_cannot_hold_up_a_stop():
+    # The live event stream never ends by itself, so without a limit Docker
+    # kills the app after 10 s and the final save of the graph is lost.
+    command = next(ln for ln in _dockerfile_instructions() if ln.startswith("CMD ["))
+    seconds = re.search(r'"--timeout-graceful-shutdown", "(\d+)"', command)
+    assert seconds and 0 < int(seconds.group(1)) < 10
+
+
+def test_search_text_is_not_printed_to_the_container_log():
+    # The server's own request lines hold the whole query, unmasked.
+    command = next(ln for ln in _dockerfile_instructions() if ln.startswith("CMD ["))
+    assert '"--no-access-log"' in command
 
 
 def test_the_unprivileged_user_owns_the_app_directory():
@@ -179,3 +194,56 @@ def test_compose_passes_the_chat_template_settings_to_the_app():
     environment = _compose()["services"]["neuralforge"]["environment"]
 
     assert environment["NIM_CHAT_TEMPLATE_KWARGS"] == "${NIM_CHAT_TEMPLATE_KWARGS:-}"
+
+
+def test_the_nim_key_is_optional():
+    # The default image and its model download without an NGC key, so an unset
+    # key must not be required and the example file must not ship a fake one.
+    environment = _compose()["services"]["nim-llm"]["environment"]
+    assert environment["NGC_API_KEY"] == "${NGC_API_KEY:-}"
+    assert not re.search(r"^NGC_API_KEY=", (_ROOT / ".env.example").read_text(), re.M)
+
+
+def test_nim_memory_share_can_be_set_and_is_otherwise_left_alone():
+    # A null value is passed only when .env or the shell sets it; an empty
+    # string would reach the NIM as a setting.
+    environment = _compose()["services"]["nim-llm"]["environment"]
+    assert "NIM_KVCACHE_PERCENT" in environment
+    assert environment["NIM_KVCACHE_PERCENT"] is None
+
+
+def test_the_default_nim_image_is_the_tested_version():
+    default = "nvcr.io/nim/meta/llama-3.1-8b-instruct:2.2.0"
+    assert _compose()["services"]["nim-llm"]["image"] == f"${{NIM_IMAGE:-{default}}}"
+    assert f"\nNIM_IMAGE={default}\n" in (_ROOT / ".env.example").read_text()
+
+
+@pytest.mark.parametrize("name", ["docker-compose.yml", "docker-compose.local.yml"])
+def test_every_image_names_a_version(name):
+    # "latest" can change under a running deployment: a rebuild months later
+    # would start a different database over the same stored data.
+    services = yaml.safe_load((_ROOT / name).read_text())["services"]
+    images = [service["image"] for service in services.values() if "image" in service]
+    assert images
+    for image in images:
+        default = re.sub(r"^\$\{\w+:-(.*)\}$", r"\1", image)
+        tag = default.rsplit("/", 1)[-1].partition(":")[2]
+        assert re.match(r"v?\d+\.\d+", tag), image
+
+
+def test_the_api_waits_until_the_embedding_model_is_loaded():
+    # Triton answers its port before the model is ready; uploads then fail.
+    services = _compose()["services"]
+    assert "/v2/health/ready" in " ".join(services["triton-embed"]["healthcheck"]["test"])
+    assert all(
+        waits["condition"] == "service_healthy"
+        for waits in services["neuralforge"]["depends_on"].values()
+    )
+
+
+def test_both_compose_files_run_the_same_qdrant():
+    images = {
+        yaml.safe_load((_ROOT / name).read_text())["services"]["qdrant"]["image"]
+        for name in ("docker-compose.yml", "docker-compose.local.yml")
+    }
+    assert len(images) == 1

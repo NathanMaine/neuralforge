@@ -85,33 +85,3 @@ def scrub_pii(text: str, replacement: str = "[REDACTED]") -> tuple[str, dict[str
             scrubbed = pattern.sub(replacement, scrubbed)
 
     return scrubbed, counts
-
-
-def detect_pii(text: str) -> dict[str, list[str]]:
-    """Detect PII without removing it.
-
-    Parameters
-    ----------
-    text:
-        Input text to scan.
-
-    Returns
-    -------
-    dict[str, list[str]]
-        Maps each PII type to a list of matched strings found.
-        Only includes types with at least one match.
-    """
-    found: dict[str, list[str]] = {}
-
-    masked = text
-    for pii_type, pattern in PII_PATTERNS.items():
-        matches = pattern.findall(text)
-        if matches:
-            found[pii_type] = matches
-        masked = pattern.sub("[REDACTED]", masked)
-    for pii_type, pattern in _BESIDE_UNDERSCORE.items():
-        matches = pattern.findall(masked)
-        if matches:
-            found.setdefault(pii_type, []).extend(matches)
-
-    return found

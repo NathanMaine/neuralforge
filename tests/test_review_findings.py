@@ -44,11 +44,13 @@ class TestBlogThatFetchesNothing:
         publish.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_already_stored_articles_are_still_success(self):
+    async def test_already_stored_articles_are_still_success(self, nothing_stored):
         article = {"title": "t", "text": "words " * 50}
         await _scrape_route(["u1"], article)
         with patch("forge.ingest.blog_scraper.SCRAPE_REQUEST_DELAY", 0), \
              patch("forge.ingest.blog_scraper.discover_articles", return_value=["u1"]), \
+             patch("forge.ingest.blog_scraper.compare_stored",
+                   AsyncMock(return_value=(set(), set()))), \
              patch("forge.ingest.blog_scraper.extract_article", return_value=article):
             result = await trigger_blog_scrape(_REQUEST)
         _seen_hashes.clear()

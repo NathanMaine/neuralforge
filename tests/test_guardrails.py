@@ -52,19 +52,10 @@ class TestGuardrailsEngineDisabled:
         """Disabled engine should pass through all output."""
         with patch("forge.guardrails.rails.HAS_GUARDRAILS", False):
             engine = GuardrailsEngine()
-            result = await engine.check_output("query", "response", {})
+            result = await engine.check_output("query", "response")
             assert result["allowed"] is True
             assert result["response"] == "response"
             assert result["provenance"] == {}
-
-    @pytest.mark.asyncio
-    async def test_guarded_generate_passthrough_when_disabled(self):
-        """Disabled engine should echo query in guarded_generate."""
-        with patch("forge.guardrails.rails.HAS_GUARDRAILS", False):
-            engine = GuardrailsEngine()
-            result = await engine.guarded_generate("hello")
-            assert result["response"] == "hello"
-            assert result["input_check"]["allowed"] is True
 
     def test_rails_is_none_when_disabled(self):
         """Internal _rails should be None when disabled."""

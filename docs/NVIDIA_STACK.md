@@ -8,8 +8,7 @@ Why each NVIDIA technology was chosen and what role it plays.
 
 | Technology | Role in NeuralForge | Why This One |
 |:---|:---|:---|
-| **NIM** | LLM inference (chat, classification, JSON generation) | Production-grade serving with TensorRT-LLM optimization. One container, one API. |
-| **TensorRT-LLM** | LLM optimization (inside NIM) | Automatic quantization, KV cache optimization. |
+| **NIM** | LLM inference (chat, classification, JSON generation) | One container that downloads its model and serves an OpenAI-compatible API. |
 | **Triton Inference Server** | Embeddings | Dynamic batching, GPU execution. |
 | **NeMo Guardrails** | Input and output safety rails | Programmable guardrails with Colang. PII mask, input check, attribution check. |
 | **RAPIDS cuGraph** | GPU-accelerated graph algorithms | PageRank on GPU. |
@@ -32,22 +31,24 @@ NIM packages a production-ready LLM behind an OpenAI-compatible API. NeuralForge
 ```yaml
 # docker-compose.yml
 nim-llm:
-  image: ${NIM_IMAGE:-nvcr.io/nim/meta/llama-3.1-8b-instruct:latest}
+  image: ${NIM_IMAGE:-nvcr.io/nim/meta/llama-3.1-8b-instruct:2.2.0}
   environment:
-    NGC_API_KEY: ${NGC_API_KEY}
+    NGC_API_KEY: ${NGC_API_KEY:-}   # optional for the default model
+    NIM_KVCACHE_PERCENT:            # passed only when set
 ```
+
+Setup, memory, keys and troubleshooting are in the [Quickstart](QUICKSTART.md).
 
 ### Why NIM Over Alternatives
 
 | Alternative | Why NIM Wins |
 |:---|:---|
-| vLLM | NIM includes TensorRT-LLM optimizations out of the box |
+| Running vLLM or TensorRT-LLM yourself | NIM ships a built image that handles model download, caching and API serving. The default image uses vLLM |
 | Ollama | NIM provides production health checks, metrics, multi-GPU support |
-| Raw TensorRT-LLM | NIM handles model download, caching, and API serving |
 
 ### Swapping Models
 
-Set both values in `.env`, then run `docker compose up -d`:
+Set both values in `.env`, then run `docker compose run --rm --no-deps nim-llm download-to-cache --profiles` and `docker compose up -d`:
 
 ```
 NIM_IMAGE=nvcr.io/nim/meta/llama-3.1-70b-instruct:latest
@@ -60,21 +61,13 @@ in an older `.env` still holds an image, the API refuses to start until you move
 
 Available NIM models: [NGC Catalog](https://catalog.ngc.nvidia.com/models?filters=nim)
 
+Only the default has been run with NeuralForge. Check a model's catalog page for its memory, driver and key requirements.
+
 ---
 
-## TensorRT-LLM
+## Inside the NIM
 
-### What It Does
-
-TensorRT-LLM runs inside the NIM container and provides:
-
-- **FP16/INT8/INT4 quantization** -- automatically selected based on GPU
-- **KV cache optimization** -- paged attention for efficient memory use
-- **Continuous batching** -- handles multiple concurrent requests efficiently
-
-### You Don't Configure It
-
-TensorRT-LLM is abstracted by NIM. The optimizations are automatic based on your GPU architecture (Ampere, Ada Lovelace, Hopper, Blackwell).
+The NIM picks an engine and a model profile for the GPU it finds. On a DGX Spark, `llama-3.1-8b-instruct:2.2.0` served with vLLM 0.35.0 at FP8 precision, using FlashInfer kernels, some of which come from TensorRT-LLM. It did not run the TensorRT-LLM engine. Other NIMs and GPUs may differ; the NIM's startup log says what it chose.
 
 ---
 
@@ -95,7 +88,7 @@ triton/models/
       model.onnx     # Installed by scripts/download_model.py
 ```
 
-Triton exits at startup if a directory under `triton/models/` has no model. A reranker config is kept in `triton/reranker/`; NeuralForge does not call a reranker yet.
+Triton exits at startup if a directory under `triton/models/` has no model. NeuralForge does not use a reranker.
 
 ### Key Features Used
 
@@ -192,8 +185,11 @@ NeuralForge targets CUDA 12.5 via the RAPIDS base image:
 FROM nvcr.io/nvidia/rapidsai/base:24.12-cuda12.5-py3.12
 ```
 
+`RAPIDS_IMAGE` replaces that base image. The DGX Spark runs used `25.10-cuda13-py3.12`.
+
 ### GPU Memory Management
 
 NIM, Triton and cuGraph share the GPU. On a DGX Spark the embedding model in Triton used about
-0.9 to 1.5 GB of GPU memory while loading documents; NIM and cuGraph have not been measured.
-For GPUs with less VRAM, reduce NIM model size or run the embedding model on CPU.
+0.9 to 1.5 GB of GPU memory while loading documents, and the default NIM used about 34 GB with
+`NIM_KVCACHE_PERCENT=0.30`. cuGraph has not been measured. For GPUs with less memory, use a
+smaller NIM model or run the embedding model on CPU.

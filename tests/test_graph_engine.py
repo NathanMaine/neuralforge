@@ -2,7 +2,6 @@
 traverse, pagerank, communities, shortest path, contradictions, mutations, buffering.
 They run on whichever backend the machine has; those that look inside the graph
 ask for networkx."""
-import time
 
 import pytest
 
@@ -91,11 +90,6 @@ class TestEngineInit:
     def test_load_creates_graph(self, engine):
         assert engine._graph is not None
 
-    def test_pending_lists_empty_after_load(self, engine):
-        assert engine._pending_nodes == []
-        assert engine._pending_edges == []
-
-
 # ===================================================================
 # Mutations
 # ===================================================================
@@ -112,16 +106,6 @@ class TestMutations:
         engine.add_node(name="A", node_type=NodeType.expert)
         assert len(engine.store.nodes_df) == 1
 
-    def test_add_node_tracks_pending(self, engine):
-        n = engine.add_node(name="A", node_type=NodeType.expert)
-        assert len(engine._pending_nodes) == 1
-        assert engine._pending_nodes[0]["id"] == n.id
-
-    @pytest.mark.usefixtures("networkx_backend")
-    def test_add_node_updates_graph_incrementally(self, engine):
-        n = engine.add_node(name="A", node_type=NodeType.expert)
-        assert engine._graph.has_node(n.id)
-
     def test_add_edge_returns_edge(self, engine):
         n1 = engine.add_node(name="A", node_type=NodeType.concept)
         n2 = engine.add_node(name="B", node_type=NodeType.concept)
@@ -133,26 +117,6 @@ class TestMutations:
         n2 = engine.add_node(name="B", node_type=NodeType.concept)
         engine.add_edge(source_id=n1.id, target_id=n2.id, edge_type=EdgeType.related_to)
         assert len(engine.store.edges_df) == 1
-
-    def test_add_edge_tracks_pending(self, engine):
-        n1 = engine.add_node(name="A", node_type=NodeType.concept)
-        n2 = engine.add_node(name="B", node_type=NodeType.concept)
-        e = engine.add_edge(source_id=n1.id, target_id=n2.id, edge_type=EdgeType.related_to)
-        assert len(engine._pending_edges) == 1
-
-    @pytest.mark.usefixtures("networkx_backend")
-    def test_add_edge_updates_graph_incrementally(self, engine):
-        n1 = engine.add_node(name="A", node_type=NodeType.concept)
-        n2 = engine.add_node(name="B", node_type=NodeType.concept)
-        engine.add_edge(source_id=n1.id, target_id=n2.id, edge_type=EdgeType.related_to)
-        assert engine._graph.has_edge(n1.id, n2.id)
-
-    def test_force_reload_clears_pending(self, engine):
-        engine.add_node(name="A", node_type=NodeType.concept)
-        assert len(engine._pending_nodes) == 1
-        engine.force_reload()
-        assert len(engine._pending_nodes) == 0
-
 
 # ===================================================================
 # Traversal
@@ -429,30 +393,6 @@ class TestFindChangesSince:
 # get_graph_as_of
 # ===================================================================
 
-class TestGetGraphAsOf:
-    """Tests for temporal graph reconstruction."""
-
-    def test_returns_engine(self, populated_engine):
-        eng, *_ = populated_engine
-        result = eng.get_graph_as_of("2099-01-01T00:00:00")
-        assert result is eng
-
-    def test_future_date_keeps_all_edges(self, populated_engine):
-        eng, *_ = populated_engine
-        eng.get_graph_as_of("2099-01-01T00:00:00")
-        assert eng._graph.number_of_edges() == 5
-
-    @pytest.mark.usefixtures("networkx_backend")
-    def test_past_date_removes_all_edges(self, populated_engine):
-        eng, *_ = populated_engine
-        eng.get_graph_as_of("2000-01-01T00:00:00")
-        assert eng._graph.number_of_edges() == 0
-
-    def test_empty_edges(self, engine):
-        result = engine.get_graph_as_of("2025-01-01T00:00:00")
-        assert result is engine
-
-
 # ===================================================================
 # Reload behavior
 # ===================================================================
@@ -465,13 +405,6 @@ class TestReloadBehavior:
         # _last_reload is 0, so any call should trigger reload
         eng._maybe_reload()
         assert eng._last_reload > 0
-
-    def test_force_reload_updates_timestamp(self, engine):
-        old_ts = engine._last_reload
-        time.sleep(0.01)
-        engine.force_reload()
-        assert engine._last_reload > old_ts
-
 
 @pytest.mark.parametrize("topic, found", [("quantization", 1), ("QUANTIZ", 1), ("sourdough", 0)])
 def test_contradictions_can_be_filtered_by_the_topic_discovery_recorded(engine, topic, found):

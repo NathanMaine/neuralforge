@@ -37,6 +37,8 @@ curl -X POST http://localhost:8090/api/ingest/sources \
   -d '{"url": "https://timdettmers.com", "name": "Tim Dettmers", "creator": "Tim Dettmers"}'
 ```
 
+Each run reads up to 50 articles: first the addresses it has never read, then the ones read longest ago. A long blog is therefore covered over several nights, and an edited article replaces its older text when its turn comes. The times are kept in `data/scrape_progress.json`; deleting that file only starts the order again.
+
 The list is kept in `data/sources.json` (under `DATA_DIR`). Docker Compose puts that directory on the `forge-data` volume, so the list survives rebuilding the container.
 
 A page, feed or sitemap larger than `MAX_FETCH_MB` (20 MB after unpacking) is skipped, with a warning in the log. So is one sent with `br`, `deflate` or stacked compression: only gzip is asked for. One sitemap discovery reads at most 500 sitemaps and keeps at most 50,000 addresses.
@@ -56,6 +58,29 @@ python examples/ingest_documents.py --folder ./papers --expert "Research Team" -
 
 Without a title, the document's own title is used, then the file name.
 
+### A new version of a document
+
+Uploading a changed file adds its passages beside the old ones, and `older_passages` in the response says how many old ones remain. To replace them, add `replace=true`:
+
+```bash
+curl -X POST http://localhost:8090/api/ingest/documents \
+  -F "file=@policy.pdf" \
+  -F "creator=Research Team" \
+  -F "replace=true"
+```
+
+The earlier version is whatever document is stored under the same file name and `creator`, so do not use `replace` for two different files that share a name. It is refused for a file name that gets masked, such as one with a 10-digit number: rename the file. Old passages are removed only after every new one is stored.
+
+### Removing a document
+
+```bash
+curl -X DELETE -G http://localhost:8090/api/ingest/documents \
+  --data-urlencode "creator=Research Team" \
+  --data-urlencode "source=policy.pdf"
+```
+
+`source` is the file name, or the address of a scraped article, as search results show it. This cannot be undone. A scraped article comes back on a later run while its source is configured.
+
 ## Conversations
 
 ```bash
@@ -64,7 +89,7 @@ curl -X POST http://localhost:8090/api/ingest/conversations \
   -F "creator=Team Chat"
 ```
 
-The format is detected; pass `fmt` to override it.
+The format is detected; pass `fmt` to override it. Exports from ChatGPT, Claude and Slack can be uploaded as JSON. Text counts as a chat only when both sides speak in it; other text is stored whole. `unread` in the response counts entries of an export without text, such as images.
 
 ## Responses and retries
 
@@ -88,7 +113,7 @@ Document uploads also start a new chunk at each control heading of a catalog: an
 
 The document's name (the title you give, otherwise the file name) is embedded with each of its chunks, so that a question naming the document can find a passage from the middle of it. The name is not added to the stored text.
 
-Documents uploaded before this behavior keep their old vectors until uploaded again, which updates them in place. A catalog with control headings is now cut differently, so uploading it into the same collection adds new chunks beside the old ones. Load such a catalog into a new collection.
+Documents uploaded before this behavior keep their old vectors until uploaded again, which updates them in place. A catalog with control headings is now cut differently, so uploading it into the same collection adds new chunks beside the old ones. Upload such a catalog with `replace=true`.
 
 ## What happens in the graph
 

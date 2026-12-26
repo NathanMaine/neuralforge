@@ -20,7 +20,7 @@ NeuralForge is a project built by and for people who want to push the boundaries
 
 ## Enforcement
 
-Project maintainers will remove, edit, or reject contributions that do not align with this Code of Conduct. Instances of unacceptable behavior may be reported to nmaine@gmail.com.
+Project maintainers will remove, edit, or reject contributions that do not align with this Code of Conduct. Instances of unacceptable behavior may be reported privately to the maintainer through [LinkedIn](https://www.linkedin.com/in/nathanmaine/).
 
 ## Attribution
 

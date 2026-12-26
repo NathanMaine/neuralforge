@@ -2,7 +2,7 @@
 # NeuralForge — Full GPU Stack
 # 4 services: NeuralForge API + NIM LLM + Triton + Qdrant
 #
-# Deploy:  docker compose up -d
+# Deploy:  see Deploy in README.md (both models are downloaded first)
 # Monitor: docker compose logs -f neuralforge
 # ─────────────────────────────────────────────────────────────
 
@@ -37,7 +37,6 @@ services:
       # The name the NIM serves; the image itself is NIM_IMAGE, below.
       NIM_MODEL: ${NIM_MODEL:-meta/llama-3.1-8b-instruct}
       TRITON_URL: http://triton-embed:8000
-      TRITON_GRPC_URL: triton-embed:8001
       QDRANT_URL: http://qdrant:6333
       GUARDRAILS_ENABLED: ${GUARDRAILS_ENABLED:-true}
       NEMO_GUARDRAILS_NO_USAGE_STATS: ${NEMO_GUARDRAILS_NO_USAGE_STATS:-1}
@@ -45,12 +44,12 @@ services:
       NIM_TIMEOUT: ${NIM_TIMEOUT:-120}
       NIM_CHAT_TEMPLATE_KWARGS: ${NIM_CHAT_TEMPLATE_KWARGS:-}
       RETRIEVAL_MIN_SCORE: ${RETRIEVAL_MIN_SCORE:-0.45}
+      CHAT_CONTEXT_TOKENS: ${CHAT_CONTEXT_TOKENS:-4000}
       DISCOVERY_MIN_SIMILARITY: ${DISCOVERY_MIN_SIMILARITY:-0.65}
       DISCOVERY_INTERVAL_HOURS: ${DISCOVERY_INTERVAL_HOURS:-6}
       DISCOVERY_PAIRS_PER_RUN: ${DISCOVERY_PAIRS_PER_RUN:-20}
       DISCOVERY_CONFIDENCE_FLOOR: ${DISCOVERY_CONFIDENCE_FLOOR:-0.6}
       EMBED_MODEL: ${EMBED_MODEL:-embedding}
-      RERANK_MODEL: ${RERANK_MODEL:-reranker}
       EMBED_BATCH_SIZE: ${EMBED_BATCH_SIZE:-32}
       EMBED_CACHE_TTL: ${EMBED_CACHE_TTL:-300}
       QDRANT_COLLECTION: ${QDRANT_COLLECTION:-neuralforge}
@@ -68,14 +67,14 @@ services:
       nim-llm:
         condition: service_healthy
       triton-embed:
-        condition: service_started
+        condition: service_healthy
       qdrant:
         condition: service_healthy
     restart: unless-stopped
 
-  # ── NIM LLM (TensorRT-LLM) ──────────────────────────────
+  # ── NIM LLM ─────────────────────────────────────────────
   nim-llm:
-    image: ${NIM_IMAGE:-nvcr.io/nim/meta/llama-3.1-8b-instruct:latest}
+    image: ${NIM_IMAGE:-nvcr.io/nim/meta/llama-3.1-8b-instruct:2.2.0}
     container_name: neuralforge-nim
     ports:
       - "127.0.0.1:${NIM_PORT:-8000}:8000"
@@ -90,7 +89,11 @@ services:
     volumes:
       - nim-cache:/opt/nim/.cache
     environment:
-      NGC_API_KEY: ${NGC_API_KEY}
+      # Optional: the default image and model download without a key.
+      NGC_API_KEY: ${NGC_API_KEY:-}
+      # Passed only when set: the share of GPU memory the NIM may use. Set it on
+      # DGX Spark and wherever the GPU is shared; see docs/QUICKSTART.md.
+      NIM_KVCACHE_PERCENT:
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/v1/health/ready"]
       interval: 30s
@@ -99,7 +102,7 @@ services:
       start_period: 120s
     restart: unless-stopped
 
-  # ── Triton Inference Server (Embedding + Reranking) ──────
+  # ── Triton Inference Server (Embedding) ──────────────────
   triton-embed:
     # On the DGX Spark's GPU, 24.12 took 25 s to answer its first request and 25.10 1 s.
     image: ${TRITON_IMAGE:-nvcr.io/nvidia/tritonserver:24.12-py3}
@@ -123,11 +126,18 @@ services:
         --model-repository=/models
         --log-verbose=0
         --strict-model-config=false
+    healthcheck:
+      # Ready only once the embedding model is loaded.
+      test: ["CMD", "curl", "-f", "http://localhost:8000/v2/health/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
     restart: unless-stopped
 
   # ── Qdrant Vector Database ──────────────────────────────
   qdrant:
-    image: qdrant/qdrant:latest
+    image: qdrant/qdrant:v1.21.0
     container_name: neuralforge-qdrant
     ports:
       - "127.0.0.1:${QDRANT_HTTP_PORT:-6333}:6333"   # REST API

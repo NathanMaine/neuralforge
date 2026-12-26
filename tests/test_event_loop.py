@@ -78,7 +78,7 @@ async def test_document_parsing_runs_off_the_loop():
     with patch("forge.api.routes.ingest.load_document", _recording(calls, loaded)), \
          patch("forge.api.routes.ingest.ingest_chunks", new_callable=AsyncMock, return_value=1):
         await upload_document(
-            file=UploadFile(io.BytesIO(b"x"), filename="a.pdf"), creator="c", title=""
+            file=UploadFile(io.BytesIO(b"x"), filename="a.pdf"), creator="c", title="", replace=False,
         )
     assert calls == [False]
 
@@ -105,6 +105,7 @@ def engine(tmp_path):
     embed = AsyncMock(return_value=[0.0])
     with patch("forge.api.main.get_graph_engine", return_value=engine), \
          patch("forge.api.main.get_guardrails_engine", return_value=None), \
+         patch("forge.api.main._answers", AsyncMock(return_value=True)), \
          patch("forge.core.embeddings.get_embedding", embed):
         yield engine
 

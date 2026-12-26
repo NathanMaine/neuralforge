@@ -30,20 +30,6 @@ def _make_embed_response(embeddings: list[list[float]]) -> dict:
     }
 
 
-def _make_rerank_response(scores: list[float]) -> dict:
-    """Build a Triton-style rerank response."""
-    return {
-        "outputs": [
-            {
-                "name": "SCORE",
-                "shape": [len(scores)],
-                "datatype": "FP32",
-                "data": scores,
-            }
-        ]
-    }
-
-
 class FakeResponse:
     """Minimal fake httpx.Response."""
 
@@ -242,66 +228,6 @@ class TestInferEmbedding:
 # ===========================================================================
 # Rerank tests
 # ===========================================================================
-
-class TestInferRerank:
-    """Tests for infer_rerank()."""
-
-    @pytest.mark.asyncio
-    async def test_empty_documents_returns_empty_list(self, fake_client):
-        result = await triton_client.infer_rerank("query", [])
-        assert result == []
-        assert len(fake_client.calls) == 0
-
-    @pytest.mark.asyncio
-    async def test_empty_query_returns_none(self, fake_client):
-        result = await triton_client.infer_rerank("", ["doc1"])
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_successful_rerank(self, fake_client):
-        scores = [0.95, 0.42, 0.73]
-        fake_client.responses = [FakeResponse(200, _make_rerank_response(scores))]
-        result = await triton_client.infer_rerank("query", ["a", "b", "c"])
-        assert result == scores
-
-    @pytest.mark.asyncio
-    async def test_rerank_http_error(self, fake_client):
-        fake_client.responses = [FakeResponse(503, text="Service Unavailable")]
-        result = await triton_client.infer_rerank("query", ["a"])
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_rerank_timeout(self, monkeypatch):
-        async def _raise_timeout(*args, **kwargs):
-            raise httpx.TimeoutException("timed out")
-
-        client = FakeAsyncClient()
-        client.post = _raise_timeout
-        monkeypatch.setattr(triton_client, "_client", client)
-
-        async def _patched():
-            return client
-
-        monkeypatch.setattr(triton_client, "_get_client", _patched)
-
-        result = await triton_client.infer_rerank("query", ["doc"])
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_rerank_missing_outputs(self, fake_client):
-        fake_client.responses = [FakeResponse(200, {"outputs": []})]
-        result = await triton_client.infer_rerank("query", ["doc"])
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_rerank_url_uses_config(self, fake_client, monkeypatch):
-        monkeypatch.setattr(triton_client, "TRITON_URL", "http://rerank-box:7000")
-        monkeypatch.setattr(triton_client, "RERANK_MODEL", "my-reranker")
-        fake_client.responses = [FakeResponse(200, _make_rerank_response([0.5]))]
-        await triton_client.infer_rerank("q", ["d"])
-        called_url = fake_client.calls[0][0]
-        assert called_url == "http://rerank-box:7000/v2/models/my-reranker/infer"
-
 
 # ===========================================================================
 # Client lifecycle

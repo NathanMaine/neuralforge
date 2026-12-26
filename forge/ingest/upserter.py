@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import uuid
+from weakref import WeakValueDictionary
 
 from forge.core import embeddings, qdrant_client
 from forge.core.sync import DataSync
@@ -20,9 +21,50 @@ MAX_SOURCE_CHARS = 2000  # room for a long URL
 MAX_LABEL_CHARS = 100  # embedded with every passage, so it must stay short
 
 
+# One lock for each document being changed, dropped once nobody holds it.
+_changing: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
+
+
+def changing(creator: str, source: str) -> asyncio.Lock:
+    """Hold this around comparing, storing and deleting one document's passages.
+
+    Without it an upload can delete what another one has just stored, because
+    going back to an earlier text uses the same ids again.
+    """
+    return _changing.setdefault((creator, source), asyncio.Lock())
+
+
 def _encodable(value: str) -> str:
     """Replace half characters, which the embedding and database calls refuse."""
     return value.encode("utf-8", errors="replace").decode("utf-8")
+
+
+def _point_ids(chunks: list[str], creator: str, source: str) -> list[str]:
+    """Derived from content, so a retry or re-upload overwrites, not duplicates."""
+    return [
+        str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([creator, source, i, text])))
+        for i, text in enumerate(chunks)
+    ]
+
+
+async def compare_stored(
+    chunks: list[str], creator: str, source: str, source_type: str,
+) -> tuple[set[str], set[str]]:
+    """Compare this version of a document with what is stored under its source.
+
+    Returns the ids that are not stored yet, and the stored ids this version no
+    longer has.  Hold :func:`changing` until the difference has been acted on.
+
+    Raises
+    ------
+    BackendUnavailable
+        If Qdrant cannot be reached.
+    """
+    creator = _encodable(creator[:MAX_NAME_CHARS])
+    source = _encodable(source[:MAX_SOURCE_CHARS])
+    ids = set(_point_ids([_encodable(chunk) for chunk in chunks], creator, source))
+    stored = await asyncio.to_thread(qdrant_client.stored_ids, creator, source, source_type)
+    return ids - stored, stored - ids
 
 
 async def ingest_chunks(
@@ -32,6 +74,7 @@ async def ingest_chunks(
     source: str,
     source_type: str = "document",
     label: str = "",
+    withdrawn: bool = False,
 ) -> int:
     """Batch embed chunks via Triton and upsert to Qdrant.
 
@@ -51,6 +94,9 @@ async def ingest_chunks(
         Name of the document, embedded ahead of each chunk so that a question
         naming the document can find a passage from the middle of it. It is
         not stored: stored text and point ids are the same with or without it.
+    withdrawn:
+        The publisher has withdrawn the document. Search and chat prefer
+        other passages. Point ids are the same either way.
 
     Returns
     -------
@@ -73,17 +119,14 @@ async def ingest_chunks(
     # Build points, skipping any with failed embeddings
     points: list[dict] = []
     timestamp = now_iso()
+    ids = _point_ids(chunks, creator, source)
 
     for i, (text, vec) in enumerate(zip(chunks, vecs)):
         if vec is None:
             logger.warning("Skipping chunk %d -- embedding is None", i)
             continue
-        # Derived from content so a retry or re-upload overwrites, not duplicates.
-        point_id = str(
-            uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([creator, source, i, text]))
-        )
         points.append({
-            "id": point_id,
+            "id": ids[i],
             "vector": vec,
             "payload": {
                 "text": text,
@@ -93,6 +136,7 @@ async def ingest_chunks(
                 "source_type": source_type,
                 "chunk_index": i,
                 "ingested_at": timestamp,
+                **({"withdrawn": True} if withdrawn else {}),
             },
         })
 

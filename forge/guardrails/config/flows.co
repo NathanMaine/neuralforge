@@ -5,6 +5,6 @@ define flow mask pii input
   $user_message = execute mask_pii(text=$user_message)
 
 define flow check attribution
-  $unknown = execute find_unknown_experts(text=$bot_message)
+  $unknown = execute find_unknown_experts(text=$bot_message, passages=$passages)
   if $unknown
     $bot_message = execute append_attribution_warning(text=$bot_message)

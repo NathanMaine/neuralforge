@@ -19,7 +19,7 @@ class _Rails:
     async def check_input(self, query):
         return {"allowed": "attack" not in query, "reason": "blocked", "scrubbed_query": query}
 
-    async def check_output(self, query, response):
+    async def check_output(self, query, response, passages):
         return {"allowed": True, "response": response, "provenance": {}}
 
 

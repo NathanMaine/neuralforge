@@ -48,7 +48,7 @@ def _printed_at_startup(before: str = "", after: str = "") -> str:
 def test_startup_messages_are_printed_and_other_libraries_stay_quiet():
     printed = _printed_at_startup()
 
-    assert "INFO forge.api.main: NeuralForge starting up..." in printed
+    assert "INFO [-] forge.api.main: NeuralForge starting up..." in printed
     assert "third-party chatter" not in printed
 
 

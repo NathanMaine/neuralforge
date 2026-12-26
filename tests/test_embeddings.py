@@ -281,42 +281,6 @@ class TestCacheManagement:
         embeddings.clear_cache()
         assert len(embeddings._cache) == 0
 
-    def test_stats_empty_cache(self):
-        stats = embeddings.get_cache_stats()
-        assert stats["size"] == 0
-        assert stats["valid"] == 0
-        assert stats["expired"] == 0
-
-    def test_stats_with_entries(self):
-        now = time.monotonic()
-        embeddings._cache["a"] = (_vec(1.0), now)
-        embeddings._cache["b"] = (_vec(2.0), now)
-        stats = embeddings.get_cache_stats()
-        assert stats["size"] == 2
-        assert stats["valid"] == 2
-        assert stats["expired"] == 0
-
-    def test_stats_with_expired(self, monkeypatch):
-        monkeypatch.setattr(embeddings, "EMBED_CACHE_TTL", 10)
-        now = time.monotonic()
-        embeddings._cache["fresh"] = (_vec(1.0), now)
-        embeddings._cache["stale"] = (_vec(2.0), now - 100)
-        stats = embeddings.get_cache_stats()
-        assert stats["size"] == 2
-        assert stats["valid"] == 1
-        assert stats["expired"] == 1
-
-    def test_stats_max_size_from_config(self, monkeypatch):
-        monkeypatch.setattr(embeddings, "EMBED_CACHE_MAX", 42)
-        stats = embeddings.get_cache_stats()
-        assert stats["max_size"] == 42
-
-    def test_stats_ttl_from_config(self, monkeypatch):
-        monkeypatch.setattr(embeddings, "EMBED_CACHE_TTL", 600)
-        stats = embeddings.get_cache_stats()
-        assert stats["ttl_seconds"] == 600
-
-
 @pytest.mark.asyncio
 async def test_one_large_batch_does_not_overfill_the_cache(monkeypatch):
     async def vectors(texts):

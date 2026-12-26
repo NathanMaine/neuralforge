@@ -2,7 +2,7 @@
 
 Runs NeuralForge on a laptop or workstation for development and testing. Embeddings use the same model on a CPU-only Triton, and any OpenAI-compatible server (Ollama here) stands in for NIM.
 
-This does not exercise NIM, TensorRT, or cuGraph (graph algorithms fall back to networkx). Use the [Quickstart](QUICKSTART.md) on GPU hardware for those.
+This does not exercise NIM, Triton on a GPU, or cuGraph (graph algorithms fall back to networkx). Use the [Quickstart](QUICKSTART.md) on GPU hardware for those.
 
 ## What you need
 
@@ -55,6 +55,8 @@ uvicorn forge.api.main:app --host 127.0.0.1 --port 8090
 ```
 
 The app reads these from the environment; it does not load `.env` by itself.
+
+Chat sends the model up to 20 passages before its own answer: about 2,400 tokens of ordinary text, and over 4,000 where the passages are dense with tables and citations. On a small machine Ollama's context window is 4,096 tokens by default. That is too little, and Ollama cuts off the start of a prompt that is too long without returning an error. Start it with `OLLAMA_CONTEXT_LENGTH=8192 ollama serve`, or set `CHAT_CONTEXT_TOKENS=1500` for the app.
 
 ## 5. Check it end to end
 

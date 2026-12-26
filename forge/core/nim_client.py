@@ -1,8 +1,10 @@
-"""NIM inference client -- OpenAI-compatible for TensorRT-LLM."""
+"""NIM inference client -- speaks the OpenAI-compatible API."""
 
+import asyncio
 import json
 import logging
 import re
+from typing import Any
 
 import httpx
 
@@ -19,15 +21,37 @@ class NIMStreamError(Exception):
     """A streaming completion failed or ended before ``[DONE]``."""
 
 
+class ModelRefused(Exception):
+    """The model server says the request itself is wrong, such as too long."""
+
+
+# Other client errors, such as 401 or 429, are ours or the server's to fix.
+_REFUSALS = (400, 413, 422)
+
+
+def _refusal(response: httpx.Response) -> str:
+    """The reason in an error reply, whichever of the common shapes it has."""
+    try:
+        body = response.json()
+        error = body.get("error", body)
+        reason = error.get("message") if isinstance(error, dict) else error
+    except (ValueError, AttributeError):
+        reason = None
+    return str(reason or f"HTTP {response.status_code}")[:300]
+
+
 async def chat_completion(
     messages: list[dict],
     max_tokens: int = 1000,
     temperature: float = 0.7,
     stream: bool = False,
+    **sampling: Any,
 ) -> dict | None:
-    """POST to NIM /v1/chat/completions.
+    """POST to NIM /v1/chat/completions, with any other *sampling* options as given.
 
-    Returns the full response dict on success, or None on error.
+    Returns the full response dict on success, or None if the server fails or
+    takes longer than ``NIM_TIMEOUT``. Raises :class:`ModelRefused` if it
+    rejects the request.
     """
     url = f"{config.NIM_URL}/v1/chat/completions"
     payload = {
@@ -36,11 +60,14 @@ async def chat_completion(
         "max_tokens": max_tokens,
         "temperature": temperature,
         "stream": stream,
+        **sampling,
     }
     if config.NIM_CHAT_TEMPLATE_KWARGS:
         payload["chat_template_kwargs"] = config.NIM_CHAT_TEMPLATE_KWARGS
     try:
-        async with httpx.AsyncClient(timeout=_timeout()) as client:
+        # The client's own timeout restarts with every piece that arrives.
+        async with asyncio.timeout(config.NIM_TIMEOUT), \
+                httpx.AsyncClient(timeout=_timeout()) as client:
             resp = await client.post(url, json=payload)
             resp.raise_for_status()
             data = resp.json()
@@ -48,12 +75,14 @@ async def chat_completion(
                 log.warning("NIM returned empty response body")
                 return None
             return data
-    except httpx.TimeoutException:
+    except (httpx.TimeoutException, TimeoutError):
         log.error("NIM request timed out: %s", url)
         return None
     except httpx.HTTPStatusError as exc:
         # The body can quote the request, so it is not logged.
         log.error("NIM HTTP %s", exc.response.status_code)
+        if exc.response.status_code in _REFUSALS:
+            raise ModelRefused(_refusal(exc.response)) from exc
         return None
     except httpx.ConnectError:
         log.error("NIM connection refused: %s", url)
@@ -95,7 +124,10 @@ async def classify_json(
     messages = [{"role": "user", "content": prompt}]
 
     for attempt in range(1, max_retries + 1):
-        result = await chat_completion(messages, temperature=0.2)
+        try:
+            result = await chat_completion(messages, temperature=0.2)
+        except ModelRefused:
+            return None
         if result is None:
             return None
 
@@ -124,6 +156,7 @@ async def stream_completion(
     messages: list[dict],
     max_tokens: int = 1000,
     temperature: float = 0.7,
+    **sampling: Any,
 ):
     """Async generator -- yields SSE data lines from a streaming NIM response.
 
@@ -131,7 +164,7 @@ async def stream_completion(
     The final ``data: [DONE]`` sentinel is not yielded.
 
     Raises :class:`NIMStreamError` if the request fails or the stream stops
-    before the sentinel.
+    before the sentinel, and :class:`ModelRefused` if the server rejects it.
     """
     url = f"{config.NIM_URL}/v1/chat/completions"
     payload = {
@@ -140,12 +173,15 @@ async def stream_completion(
         "max_tokens": max_tokens,
         "temperature": temperature,
         "stream": True,
+        **sampling,
     }
     if config.NIM_CHAT_TEMPLATE_KWARGS:
         payload["chat_template_kwargs"] = config.NIM_CHAT_TEMPLATE_KWARGS
     try:
         async with httpx.AsyncClient(timeout=_timeout()) as client:
             async with client.stream("POST", url, json=payload) as resp:
+                if resp.status_code in _REFUSALS:
+                    await resp.aread()  # the reason, which a stream does not fetch
                 resp.raise_for_status()
                 async for line in resp.aiter_lines():
                     line = line.strip()
@@ -163,6 +199,8 @@ async def stream_completion(
         raise NIMStreamError("timed out") from exc
     except httpx.HTTPStatusError as exc:
         log.error("NIM stream HTTP %s", exc.response.status_code)
+        if exc.response.status_code in _REFUSALS:
+            raise ModelRefused(_refusal(exc.response)) from exc
         raise NIMStreamError(f"HTTP {exc.response.status_code}") from exc
     except httpx.ConnectError as exc:
         log.error("NIM stream connection refused: %s", url)

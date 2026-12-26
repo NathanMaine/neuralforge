@@ -99,17 +99,6 @@ def test_every_node_gets_a_community(gpu):
     ]
 
 
-def test_a_point_in_time_view_applies_to_paths(gpu):
-    engine, ids = gpu
-    old_edge = engine.store.add_edge(ids["alice"], ids["dave"], EdgeType.expert_in)
-    engine.store.update_edge(old_edge.id, valid_from="2000-01-01T00:00:00")
-
-    engine.get_graph_as_of("2001-01-01T00:00:00")
-
-    assert engine.shortest_path(ids["alice"], ids["dave"]) == [ids["alice"], ids["dave"]]
-    assert engine.shortest_path(ids["alice"], ids["bob"]) == []
-
-
 def _expected_pagerank(store):
     """networkx over every node and current edge, including the unlinked ones."""
     edges = store.current_edges()

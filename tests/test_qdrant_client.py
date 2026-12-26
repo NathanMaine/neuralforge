@@ -338,37 +338,11 @@ class TestSearchVectors:
         assert any(f["key"] == "creator" and f["match"]["value"] == "bob" for f in must)
 
     @patch("forge.core.qdrant_client._post")
-    def test_must_filters_passed(self, mock_post):
-        mock_post.return_value = _mock_response({"result": []})
-        custom = [{"key": "domain", "match": {"value": "security"}}]
-        search_vectors(self._VECTOR, must_filters=custom)
-        body = mock_post.call_args.kwargs.get("json") or mock_post.call_args[1].get("json")
-        must = body["filter"]["must"]
-        assert any(f["key"] == "domain" for f in must)
-
-    @patch("forge.core.qdrant_client._post")
-    def test_should_filters_passed(self, mock_post):
-        mock_post.return_value = _mock_response({"result": []})
-        should = [{"key": "tag", "match": {"value": "important"}}]
-        search_vectors(self._VECTOR, should_filters=should)
-        body = mock_post.call_args.kwargs.get("json") or mock_post.call_args[1].get("json")
-        assert body["filter"]["should"][0]["key"] == "tag"
-
-    @patch("forge.core.qdrant_client._post")
     def test_no_filter_when_none_provided(self, mock_post):
         mock_post.return_value = _mock_response({"result": []})
         search_vectors(self._VECTOR)
         body = mock_post.call_args.kwargs.get("json") or mock_post.call_args[1].get("json")
         assert "filter" not in body
-
-    @patch("forge.core.qdrant_client._post")
-    def test_combined_expert_and_must_filters(self, mock_post):
-        mock_post.return_value = _mock_response({"result": []})
-        custom = [{"key": "domain", "match": {"value": "security"}}]
-        search_vectors(self._VECTOR, expert="alice", must_filters=custom)
-        body = mock_post.call_args.kwargs.get("json") or mock_post.call_args[1].get("json")
-        must = body["filter"]["must"]
-        assert len(must) == 2
 
     @patch("forge.core.qdrant_client._post")
     def test_empty_results(self, mock_post):

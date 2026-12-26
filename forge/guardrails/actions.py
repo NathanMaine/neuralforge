@@ -68,14 +68,18 @@ async def mask_pii(text: str) -> str:
     return scrub_pii(text)[0]
 
 
-async def find_unknown_experts(text: str) -> bool:
-    """Output rail: does *text* credit someone the knowledge graph lacks?"""
+async def find_unknown_experts(text: str, passages: str = "") -> bool:
+    """Output rail: does *text* credit someone our material does not mention?
+
+    That is the names in the knowledge graph and *passages*, what the model was given.
+    """
     from forge.api.main import get_graph_engine
 
     engine = get_graph_engine()
     if engine is None:
         return False
-    known = [node.name.lower().split() for node in engine.get_all_experts()]
+    known = [re.findall(r"\w+", node.name.lower()) for node in engine.get_all_experts()]
+    known.append(re.findall(r"\w+", passages.lower()))
     return any(not _is_known(name, known) for name in _credited_names(text))
 
 
@@ -89,8 +93,9 @@ async def append_attribution_warning(text: str) -> str:
 
 
 _HONORIFICS = {"Dr.", "Prof.", "Mr.", "Mrs.", "Ms.", "Mx."}
-# Honorifics, initials, words (with inner apostrophes or hyphens), punctuation.
-_TOKENS = re.compile(r"(?:Dr|Prof|Mr|Mrs|Ms|Mx)\.|\b[^\W\d_]\.|\w+(?:['\u2019\-]\w+)*|[^\w\s]")
+# Line ends, honorifics, initials, words (with inner apostrophes or hyphens),
+# punctuation. A name does not run on from a heading into the next line.
+_TOKENS = re.compile(r"\n|(?:Dr|Prof|Mr|Mrs|Ms|Mx)\.|\b[^\W\d_]\.|\w+(?:['\u2019\-]\w+)*|[^\w\s]")
 _CLAIM_VERBS = {"suggests", "recommends", "states", "argues", "claims", "notes", "explains"}
 
 
@@ -103,8 +108,8 @@ def _capitalized(tokens) -> list[str]:
 
 
 def _is_acronym(word: str) -> bool:
-    """NIST, RFC or CUDA: an organisation or standard, not part of a name."""
-    return len(word) > 1 and word.isupper() and not word.endswith(".")
+    """NIST, RFC or DoDI: an organisation or standard, not part of a name."""
+    return len(word) > 1 and (word.isupper() or word[-1].isupper()) and not word.endswith(".")
 
 
 def _credited_names(text: str) -> list[str]:
@@ -129,6 +134,9 @@ def _credited_names(text: str) -> list[str]:
             words[0] in _OPENERS or words[0] in _HONORIFICS or _is_acronym(words[0])
         ):
             words = words[1:]
+        # "As NIST states" or "Volume II states", unlike "according to John SMITH".
+        if minimum == 2 and any(map(_is_acronym, words)):
+            continue
         if len(words) >= minimum:
             names.append(" ".join(words))
     return names
@@ -136,7 +144,7 @@ def _credited_names(text: str) -> list[str]:
 
 def _is_known(name: str, known: list[list[str]]) -> bool:
     """True if *name* is a run of words from an expert's name."""
-    words = name.lower().split()
+    words = re.findall(r"\w+", name.lower())
     return any(
         words == full[i:i + len(words)]
         for full in known

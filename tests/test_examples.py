@@ -17,7 +17,7 @@ NAMES = sorted(p.stem for p in EXAMPLES.glob("*.py"))
 
 
 @pytest.fixture
-def app_client(tmp_path):
+def app_client(tmp_path, nothing_stored):
     from forge.api.main import app
 
     engine = GraphEngine(GraphStore(data_dir=str(tmp_path / "graph")))

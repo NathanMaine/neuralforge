@@ -9,13 +9,15 @@ import os
 import re
 from contextlib import asynccontextmanager
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from forge import __version__, config
 from forge.api.middleware.access import AccessMiddleware
-from forge.api.middleware.audit import AuditMiddleware
+from forge.api.middleware.audit import AuditMiddleware, add_request_id
+from forge.core.utils import redact_url_secrets
 from forge.api.routes import dashboard, events, graph, ingest, proxy, search
 from forge.graph.store import GraphStore
 from forge.graph.engine import GraphEngine
@@ -37,21 +39,11 @@ def get_graph_engine() -> GraphEngine | None:
     return graph_engine
 
 
-def get_graph_store() -> GraphStore | None:
-    """Return the global GraphStore (set during lifespan)."""
-    return graph_store
-
-
 def get_guardrails_engine() -> GuardrailsEngine | None:
     """Return the global GuardrailsEngine (set during lifespan)."""
     return guardrails_engine
 
 
-# A URL's password and any query string, where a private feed carries its token.
-# Neither pattern may look for "http://" first: that takes quadratic time on a
-# long value, which anyone who names a source or serves a sitemap controls.
-_URL_USERINFO = re.compile(r"(?<=://)[^/\s?#]*@")
-_QUERY = re.compile(r"\?[^\s#]+")
 _URL_START = re.compile(r"\s*https?://", re.IGNORECASE)
 _QUERY_TO_END = re.compile(r"\?[^#]+")
 # Everything that can end or erase a line, except the newline and the tab.
@@ -90,8 +82,7 @@ class _SafeFormatter(logging.Formatter):
         if isinstance(args, tuple):
             record = logging.makeLogRecord(record.__dict__)
             record.args = tuple(_without_query(value) for value in args)
-        text = _URL_USERINFO.sub("<redacted>@", super().format(record))
-        return _QUERY.sub("?<redacted>", text)
+        return redact_url_secrets(super().format(record))
 
 
 def _show_own_log_messages() -> None:
@@ -104,7 +95,9 @@ def _show_own_log_messages() -> None:
     if package.handlers or logging.getLogger().handlers:
         return
     handler = logging.StreamHandler()
-    handler.setFormatter(_SafeFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    handler.setFormatter(_SafeFormatter(
+        "%(asctime)s %(levelname)s [%(request_id)s] %(name)s: %(message)s"))
+    handler.addFilter(add_request_id)
     package.addHandler(handler)
     package.setLevel(logging.INFO)
     # A handler added to the root later would print every record uncleaned.
@@ -213,27 +206,46 @@ async def serve_index():
     return JSONResponse({"message": "NeuralForge API is running. No web UI found."})
 
 
+async def _answers(url: str) -> bool:
+    """True if *url* gives a success status within two seconds."""
+    try:
+        # The client's own timeout restarts with every piece that arrives.
+        async with asyncio.timeout(2), httpx.AsyncClient(timeout=2.0) as client:
+            return (await client.get(url)).is_success
+    except (httpx.HTTPError, httpx.InvalidURL, TimeoutError):
+        return False
+
+
 @app.get("/health")
 async def health_check():
     """Health endpoint with service status checks."""
     from forge.core import qdrant_client
     from forge.workers.scheduler import is_running as scheduler_running
 
-    qdrant_status = "unknown"
-    try:
-        qdrant_status = await asyncio.to_thread(qdrant_client.get_status)
-    except Exception:
-        qdrant_status = "red"
+    async def _qdrant() -> str:
+        try:
+            return await asyncio.to_thread(qdrant_client.get_status)
+        except Exception:
+            return "red"
+
+    qdrant_status, embeddings_up, model_up = await asyncio.gather(
+        _qdrant(),
+        _answers(f"{config.TRITON_URL}/v2/health/ready"),
+        _answers(f"{config.NIM_URL}/v1/models"),
+    )
+    working = qdrant_status != "red" and embeddings_up and model_up
 
     engine = get_graph_engine()
     graph_nodes = engine.node_count() if engine else 0
     graph_edges = engine.edge_count() if engine else 0
 
     return {
-        "status": "degraded" if qdrant_status == "red" else "healthy",
+        "status": "healthy" if working else "degraded",
         "version": __version__,
         "services": {
             "qdrant": qdrant_status,
+            "embeddings": "up" if embeddings_up else "down",
+            "model": "up" if model_up else "down",
             "graph": {
                 "nodes": graph_nodes,
                 "edges": graph_edges,

@@ -84,7 +84,7 @@ curl -s "http://localhost:8090/api/graph/experts-for?topic=quantization" | jq '{
 result = cugraph.pagerank(graph)
 
 # networkx path (CPU fallback)
-scores = nx.pagerank(graph, personalization=weights)
+scores = nx.pagerank(graph)
 ```
 
 ---
@@ -224,10 +224,9 @@ Scans the graph for conflicting edges -- places where one expert contradicts ano
 
 ### How It Works
 
-1. Find all `contradicts` and `incompatible_with` edges
-2. Find all `agrees_with` edges
-3. Pair them when they share a common node
-4. If no pairs found, report standalone contradiction edges
+1. Find all `contradicts` and `incompatible_with` edges that hold now
+2. Pair each with every `agrees_with` edge between the same two nodes
+3. Report it on its own if there is none
 
 ### API
 
@@ -252,9 +251,9 @@ curl -s "http://localhost:8090/api/graph/contradictions?topic=quantization" | jq
   "count": 1,
   "contradictions": [
     {
-      "explanation": "Contradiction between contradicts and agrees_with",
+      "explanation": "Jordan Taylor contradicts Alex Rivera on quantization",
       "edge_a": "contradicts",
-      "edge_b": "agrees_with"
+      "edge_b": "contradicts"
     }
   ]
 }
@@ -269,8 +268,8 @@ curl -s "http://localhost:8090/api/graph/contradictions?topic=quantization" | jq
 Every edge in the NeuralForge graph has `valid_from` and `valid_to` timestamps. This enables time-travel queries:
 
 ```python
-# Rebuild the graph as it existed on a specific date
-engine.get_graph_as_of("2024-06-01")
+# Walk outward from a node over the edges that held on a specific date
+engine.traverse(node_id, depth=2, as_of="2024-06-01")
 
 # Find edges created since a date
 changes = engine.find_changes_since("2025-01-01", topic="LoRA")

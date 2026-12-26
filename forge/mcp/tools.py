@@ -7,10 +7,13 @@ result.
 import asyncio
 import json
 import logging
-from typing import Optional
+from typing import Annotated, Optional
+
+from pydantic import Field
 
 from forge import config
 from forge.core.errors import BackendUnavailable
+from forge.layers.ranker import prefer_current
 
 logger = logging.getLogger(__name__)
 
@@ -20,23 +23,21 @@ def _get_engine():
     return get_graph_engine()
 
 
-def _get_guardrails():
-    from forge.api.main import get_guardrails_engine
-    return get_guardrails_engine()
-
-
 # -----------------------------------------------------------------------
 # Tool implementations
 # -----------------------------------------------------------------------
 
-async def search_experts(query: str, limit: int = 10) -> str:
+async def search_experts(query: str, limit: Annotated[int, Field(ge=1, le=100)] = 10) -> str:
     """Search for expert knowledge across the knowledge base."""
     from forge.core import embeddings, qdrant_client
     vec = await embeddings.get_embedding(query)
     if vec is None:
         return json.dumps({"results": [], "error": "embedding service unavailable"})
     try:
-        results = await asyncio.to_thread(qdrant_client.search_vectors, vec, limit=limit)
+        hits = await asyncio.to_thread(
+            qdrant_client.search_candidates, vec, limit * config.SEARCH_CANDIDATE_MULTIPLIER
+        )
+        results = prefer_current(hits, limit)
     except BackendUnavailable as exc:
         return json.dumps({"results": [], "error": str(exc)})
     return json.dumps({"results": results, "count": len(results)})
@@ -65,7 +66,7 @@ async def stats() -> str:
 
 async def get_context(
     query: str,
-    max_tokens: int = 4000,
+    max_tokens: Annotated[int, Field(ge=100, le=32000)] = 4000,
     expert: Optional[str] = None,
 ) -> str:
     """Get layered context for a query (for LLM consumption)."""
@@ -79,9 +80,10 @@ async def get_context(
         if vec is None:
             raise BackendUnavailable("embedding service")
         hits = await asyncio.to_thread(
-            qdrant_client.search_vectors, vec, limit=limit, expert=expert
+            qdrant_client.search_candidates, vec, limit * config.SEARCH_CANDIDATE_MULTIPLIER, expert
         )
-        return [h for h in hits if h.get("score", 0.0) >= config.RETRIEVAL_MIN_SCORE]
+        close = [h for h in hits if h.get("score", 0.0) >= config.RETRIEVAL_MIN_SCORE]
+        return prefer_current(close, limit)
 
     try:
         ctx = await _get_context(
@@ -136,6 +138,9 @@ async def add_edge(
         et = EdgeType(edge_type)
     except ValueError:
         return json.dumps({"error": f"Invalid edge_type: {edge_type}"})
+    for node_id in (source_id, target_id):
+        if engine.store.get_node(node_id) is None:
+            return json.dumps({"error": f"Node not found: {node_id}"})
     edge = engine.add_edge(
         source_id=source_id,
         target_id=target_id,
@@ -183,7 +188,7 @@ async def expire_edge(edge_id: str) -> str:
 async def query_graph(
     query: str,
     node_type: Optional[str] = None,
-    limit: int = 20,
+    limit: Annotated[int, Field(ge=1, le=1000)] = 20,
 ) -> str:
     """Search nodes in the graph by name."""
     engine = _get_engine()
@@ -198,7 +203,7 @@ async def query_graph(
 
 async def traverse_graph(
     node_id: str,
-    depth: int = 2,
+    depth: Annotated[int, Field(ge=1, le=10)] = 2,
 ) -> str:
     """BFS traversal from a node."""
     engine = _get_engine()
@@ -301,7 +306,8 @@ TOOL_DEFINITIONS = [
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Search query"},
-                "limit": {"type": "integer", "description": "Max results", "default": 10},
+                "limit": {"type": "integer", "description": "Max results", "default": 10,
+                          "minimum": 1, "maximum": 100},
             },
             "required": ["query"],
         },
@@ -323,7 +329,7 @@ TOOL_DEFINITIONS = [
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Query to get context for"},
-                "max_tokens": {"type": "integer", "default": 4000},
+                "max_tokens": {"type": "integer", "default": 4000, "minimum": 100, "maximum": 32000},
                 "expert": {"type": "string", "description": "Filter by expert name"},
             },
             "required": ["query"],
@@ -387,7 +393,7 @@ TOOL_DEFINITIONS = [
             "properties": {
                 "query": {"type": "string"},
                 "node_type": {"type": "string"},
-                "limit": {"type": "integer", "default": 20},
+                "limit": {"type": "integer", "default": 20, "minimum": 1, "maximum": 1000},
             },
             "required": ["query"],
         },
@@ -399,7 +405,7 @@ TOOL_DEFINITIONS = [
             "type": "object",
             "properties": {
                 "node_id": {"type": "string"},
-                "depth": {"type": "integer", "default": 2},
+                "depth": {"type": "integer", "default": 2, "minimum": 1, "maximum": 10},
             },
             "required": ["node_id"],
         },

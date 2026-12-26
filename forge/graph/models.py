@@ -72,8 +72,10 @@ class Edge(BaseModel):
     source_id: str = Field(..., description="ID of the source node")
     target_id: str = Field(..., description="ID of the target node")
     edge_type: EdgeType = Field(..., description="Type of relationship")
-    weight: float = Field(1.0, description="Edge weight / strength (0.0-1.0)")
-    confidence: float = Field(1.0, description="Confidence in this relationship (0.0-1.0)")
+    weight: float = Field(1.0, allow_inf_nan=False, description="Edge weight / strength (0.0-1.0)")
+    confidence: float = Field(
+        1.0, allow_inf_nan=False, description="Confidence in this relationship (0.0-1.0)"
+    )
     source: EdgeSource = Field(EdgeSource.manual, description="How this edge was created")
     evidence: list[str] = Field(default_factory=list, description="Supporting evidence references")
     metadata: dict = Field(default_factory=dict, description="Arbitrary key-value metadata")

@@ -1,7 +1,10 @@
 """Shared utility functions."""
-import re
 import hashlib
+import json
+import os
+import re
 from datetime import datetime
+from pathlib import Path
 
 
 def slugify(text: str) -> str:
@@ -23,35 +26,29 @@ def content_hash(text: str) -> str:
     return hashlib.md5(text.encode("utf-8")).hexdigest()
 
 
+# A URL's password and any query string, where a private feed carries its token.
+# Neither pattern may look for "http://" first: that takes quadratic time on a
+# long value, which anyone who names a source or serves a sitemap controls.
+_URL_USERINFO = re.compile(r"(?<=://)[^/\s?#]*@")
+_URL_QUERY = re.compile(r"\?[^\s#]+")
+
+
+def redact_url_secrets(text: str) -> str:
+    """*text* for a log, without the passwords and query strings of its URLs."""
+    return _URL_QUERY.sub("?<redacted>", _URL_USERINFO.sub("<redacted>@", text))
+
+
+def write_json(path: Path, data) -> None:
+    """Write *data* to *path* whole, so an interrupted save leaves the old file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f"{path.name}.tmp")
+    with open(temporary, "w") as f:
+        json.dump(data, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(temporary, path)
+
+
 def now_iso() -> str:
     """Return the current datetime as an ISO 8601 string."""
     return datetime.now().isoformat()
-
-
-def human_size(nbytes: int | float) -> str:
-    """Convert a byte count into a human-readable string (e.g. '1.5 GB').
-
-    Uses binary-style thresholds (1024) with decimal labels.
-    """
-    if nbytes < 0:
-        raise ValueError("Byte count must be non-negative")
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if abs(nbytes) < 1024.0 or unit == "TB":
-            if unit == "B":
-                return f"{int(nbytes)} B"
-            return f"{nbytes:.1f} {unit}"
-        nbytes /= 1024.0
-    # Should never reach here, but just in case
-    return f"{nbytes:.1f} TB"
-
-
-def estimate_tokens(text: str) -> int:
-    """Estimate the number of tokens in the given text.
-
-    Uses the heuristic of ~0.75 tokens per character / ~1.33 tokens per word.
-    More precisely: split on whitespace, count words, multiply by 1.33.
-    """
-    if not text or not text.strip():
-        return 0
-    words = text.split()
-    return max(1, int(len(words) * 1.33))

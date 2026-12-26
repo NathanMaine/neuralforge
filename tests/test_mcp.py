@@ -372,6 +372,25 @@ class TestMCPToolsNotInitialized:
         assert "error" in result
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("missing", ["source_id", "target_id"])
+    async def test_add_edge_refuses_a_node_that_does_not_exist(self, tmp_path, missing):
+        from forge.graph.engine import GraphEngine
+        from forge.graph.store import GraphStore
+        from forge.mcp.tools import add_edge
+
+        engine = GraphEngine(GraphStore(data_dir=str(tmp_path)))
+        ids = {
+            "source_id": engine.add_node(name="Ada", node_type="expert").id,
+            "target_id": engine.add_node(name="Bo", node_type="expert").id,
+            missing: "no-such-node",
+        }
+        with patch("forge.mcp.tools._get_engine", return_value=engine):
+            result = json.loads(await add_edge(**ids, edge_type="related_to"))
+
+        assert "no-such-node" in result["error"]
+        assert engine.edge_count() == 0
+
+    @pytest.mark.asyncio
     async def test_add_edge_not_initialized(self):
         with patch("forge.mcp.tools._get_engine", return_value=None):
             from forge.mcp.tools import add_edge
@@ -547,18 +566,6 @@ class TestMCPToolsGetters:
         finally:
             main_mod.graph_engine = original
 
-    def test_get_guardrails_returns_guardrails_engine(self):
-        import forge.api.main as main_mod
-        original = main_mod.guardrails_engine
-        mock_gr = MagicMock()
-        main_mod.guardrails_engine = mock_gr
-        try:
-            from forge.mcp.tools import _get_guardrails
-            result = _get_guardrails()
-            assert result is mock_gr
-        finally:
-            main_mod.guardrails_engine = original
-
     def test_get_engine_returns_none_when_not_set(self):
         import forge.api.main as main_mod
         original = main_mod.graph_engine
@@ -568,4 +575,3 @@ class TestMCPToolsGetters:
             assert _get_engine() is None
         finally:
             main_mod.graph_engine = original
-

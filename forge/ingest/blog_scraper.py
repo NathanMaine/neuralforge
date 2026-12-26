@@ -7,8 +7,9 @@ via the batch upserter (Triton).
 import asyncio
 import json
 import logging
-import os
 import re
+import threading
+import time
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Optional
@@ -16,34 +17,45 @@ from urllib.parse import urljoin, urlparse
 
 import requests
 
+from forge import __version__
 from forge.config import DATA_DIR, SCRAPE_REQUEST_DELAY, SCRAPE_REQUEST_TIMEOUT
-from forge.core.utils import content_hash, now_iso
+from forge.core.errors import BackendUnavailable
+from forge.core.qdrant_client import delete_points
+from forge.core.utils import content_hash, now_iso, write_json
 from forge.ingest.chunker import chunk_text
 from forge.ingest.pii_scrubber import scrub_pii
 from forge.ingest.url_guard import safe_get
-from forge.ingest.upserter import ingest_chunks
+from forge.ingest.upserter import MAX_SOURCE_CHARS, changing, compare_stored, ingest_chunks
 
 logger = logging.getLogger(__name__)
 
 _SOURCES_PATH = Path(DATA_DIR) / "sources.json"
 # Where sources were kept before; read until the first save under DATA_DIR.
 _OLD_SOURCES_PATH = Path(__file__).parent / "sources.json"
+# When each address was last read: {creator: {url: seconds}}. Losing it only
+# makes the next run start from the top again.
+_PROGRESS_PATH = Path(DATA_DIR) / "scrape_progress.json"
+_progress_lock = threading.Lock()
 
 # What one discovery reads, however many files a site names.
 _MAX_SITEMAPS = 500
 _MAX_URLS = 50_000  # kept by each strategy; the most one sitemap file may list
-_MAX_ADDRESS = 2048  # a sitemap address is shorter than this
+_MAX_ADDRESS = MAX_SOURCE_CHARS  # a longer address would be cut when stored
 _MAX_ROBOTS_CHARS = 500 * 1024  # RFC 9309 asks crawlers to read at least this
 
 # ---- User-Agent for polite scraping ----
 _HEADERS = {
-    "User-Agent": "NeuralForge/1.0 (Knowledge Graph Builder)",
+    "User-Agent": f"NeuralForge/{__version__} (Knowledge Graph Builder)",
 }
 
 
 # ---------------------------------------------------------------------------
 # Source management
 # ---------------------------------------------------------------------------
+
+
+class SourcesUnreadable(RuntimeError):
+    """sources.json is there but cannot be read, so it must not be replaced."""
 
 
 def load_sources() -> list[dict]:
@@ -53,20 +65,22 @@ def load_sources() -> list[dict]:
     -------
     list[dict]
         Each dict has at least ``url``, ``name``, and ``creator`` keys.
+
+    Raises
+    ------
+    SourcesUnreadable
+        If the file is there but holds no list.
     """
     path = _SOURCES_PATH if _SOURCES_PATH.exists() else _OLD_SOURCES_PATH
     if not path.exists():
         return []
     try:
-        with open(path, "r") as f:
-            data = json.load(f)
-        if not isinstance(data, list):
-            logger.warning("sources.json is not a list, returning empty")
-            return []
-        return data
-    except (json.JSONDecodeError, OSError) as exc:
-        logger.warning("Failed to load sources.json: %s", exc)
-        return []
+        data = json.loads(path.read_text())
+    except (ValueError, OSError) as exc:
+        raise SourcesUnreadable(f"sources.json cannot be read: {exc}") from exc
+    if not isinstance(data, list):
+        raise SourcesUnreadable("sources.json cannot be read: it is not a list")
+    return data
 
 
 def add_source(
@@ -92,6 +106,11 @@ def add_source(
     -------
     dict
         The newly added source entry.
+
+    Raises
+    ------
+    SourcesUnreadable
+        If the existing list cannot be read. It is left as it is.
     """
     sources = load_sources()
     entry = {
@@ -102,9 +121,7 @@ def add_source(
         "added_at": now_iso(),
     }
     sources.append(entry)
-    _SOURCES_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(_SOURCES_PATH, "w") as f:
-        json.dump(sources, f, indent=2)
+    write_json(_SOURCES_PATH, sources)
     logger.info("Added source: %s (%s)", name, url)
     return entry
 
@@ -453,8 +470,78 @@ def extract_article(url: str) -> Optional[dict]:
 # Full pipeline
 # ---------------------------------------------------------------------------
 
-# Track hashes of fully stored articles to skip duplicates
-_seen_hashes: set[str] = set()
+# The address each article text was stored from, by creator and content hash,
+# to skip a second address that serves the same article.
+_seen_hashes: dict[tuple[str, str], str] = {}
+
+
+def _load_progress() -> dict[str, dict[str, float]]:
+    try:
+        progress = json.loads(_PROGRESS_PATH.read_text())
+        return {creator: {url: float(at) for url, at in read.items()}
+                for creator, read in progress.items()}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        logger.warning("Starting scrape progress again, %s is unreadable: %s", _PROGRESS_PATH, exc)
+        return {}
+
+
+def _record_progress(creator: str, read: dict[str, float]) -> None:
+    if not read:
+        return
+    with _progress_lock:  # another source may have finished since this one began
+        progress = _load_progress()
+        progress.setdefault(creator, {}).update(read)
+        try:
+            write_json(_PROGRESS_PATH, progress)
+        except OSError as exc:
+            logger.warning("Scrape progress was not saved, the next run repeats this one: %s", exc)
+
+
+async def _store_article(url: str, article: dict, creator: str) -> tuple[str, int, int]:
+    """Store one article in place of its earlier text.
+
+    Returns ``"stored"``, ``"skipped"`` (nothing new) or ``"failed"``, how many
+    passages were stored, and how many older ones were removed.
+    """
+    scrubbed_text, pii_counts = scrub_pii(article["text"])
+    if pii_counts:
+        logger.info("Scrubbed PII from %s: %s", url, pii_counts)
+
+    chunks = chunk_text(scrubbed_text)
+    if not chunks:
+        return "stored", 0, 0
+
+    key = (creator, content_hash(article["text"]))
+    count = 0
+    try:
+        # The other address may have changed since, so look whether it still has the text.
+        same = _seen_hashes.get(key, url)
+        if same != url and not (await compare_stored(chunks, creator, same, "blog"))[0]:
+            logger.debug("Skipping duplicate article: %s", url)
+            return "skipped", 0, 0
+
+        async with changing(creator, url):
+            missing, older = await compare_stored(chunks, creator, url, "blog")
+            if missing:
+                count = await ingest_chunks(
+                    chunks=chunks,
+                    creator=creator,
+                    title=scrub_pii(article.get("title") or "")[0],
+                    source=url,
+                    source_type="blog",
+                )
+                if count < len(chunks):
+                    logger.warning("Stored %d/%d chunks of %s", count, len(chunks), url)
+                    return "failed", count, 0
+            if older:  # an address is one article, so its old text goes
+                await asyncio.to_thread(delete_points, older)
+                logger.info("Replaced %d older passages of %s", len(older), url)
+    except BackendUnavailable:
+        return "failed", count, 0
+    _seen_hashes[key] = url
+    return ("stored" if missing else "skipped"), count, len(older)
 
 
 async def scrape_blog(
@@ -469,15 +556,18 @@ async def scrape_blog(
         Source config dict with ``url``, ``name``, ``creator``, and
         optionally ``strategy`` keys.
     max_articles:
-        Maximum number of articles to process per run.
+        Maximum number of articles to process per run. Addresses never read
+        come first, then the ones read longest ago, so repeated runs work
+        through a long blog and then pick up edited articles.
 
     Returns
     -------
     dict
         Summary with ``source``, ``discovered``, ``extracted``,
-        ``ingested``, ``skipped``, ``unfetched`` (the part of ``skipped``
-        that could not be fetched or extracted), and ``failed`` (articles
-        not fully stored; they are retried on the next run) counts.
+        ``ingested``, ``skipped`` (already stored, or ``unfetched``),
+        ``unfetched`` (could not be fetched or extracted), ``failed``
+        (articles not fully stored; they come first on the next run) and
+        ``replaced`` (older passages of changed articles, removed) counts.
     """
     base_url = source["url"]
     creator = source["creator"]
@@ -493,52 +583,36 @@ async def scrape_blog(
     skipped = 0
     failed = 0
     unfetched = 0
+    replaced = 0
 
-    for url in article_urls[:max_articles]:
-        # Polite delay
-        await asyncio.sleep(SCRAPE_REQUEST_DELAY)
+    before = (await asyncio.to_thread(_load_progress)).get(creator, {})
+    article_urls.sort(key=lambda url: before.get(url, 0.0))  # keeps the order of ties
+    read: dict[str, float] = {}
 
-        # Extract
-        article = await asyncio.to_thread(extract_article, url)
-        if article is None:
-            skipped += 1
-            unfetched += 1
-            continue
+    try:
+        for url in article_urls[:max_articles]:
+            # Polite delay
+            await asyncio.sleep(SCRAPE_REQUEST_DELAY)
 
-        # Dedup by content hash
-        h = content_hash(article["text"])
-        if h in _seen_hashes:
-            skipped += 1
-            logger.debug("Skipping duplicate article: %s", url)
-            continue
+            # Extract
+            article = await asyncio.to_thread(extract_article, url)
+            if article is None:
+                skipped += 1
+                unfetched += 1
+                read[url] = time.time()
+                continue
 
-        extracted += 1
-
-        # PII scrub
-        scrubbed_text, pii_counts = scrub_pii(article["text"])
-        if pii_counts:
-            logger.info("Scrubbed PII from %s: %s", url, pii_counts)
-
-        # Chunk
-        chunks = chunk_text(scrubbed_text)
-        if not chunks:
-            continue
-
-        # Ingest via batch upserter
-        count = await ingest_chunks(
-            chunks=chunks,
-            creator=creator,
-            title=scrub_pii(article.get("title") or "")[0],
-            source=url,
-            source_type="blog",
-        )
-        ingested += count
-        # Only a fully stored article counts as seen, so failures are retried.
-        if count >= len(chunks):
-            _seen_hashes.add(h)
-        else:
-            failed += 1
-            logger.warning("Stored %d/%d chunks of %s", count, len(chunks), url)
+            outcome, count, removed = await _store_article(url, article, creator)
+            ingested += count
+            replaced += removed
+            skipped += outcome == "skipped"
+            extracted += outcome != "skipped"
+            failed += outcome == "failed"
+            if outcome != "failed":
+                read[url] = time.time()
+    finally:
+        # Also when the run is stopped, so that the next one carries on.
+        await asyncio.to_thread(_record_progress, creator, read)
 
     summary = {
         "source": name,
@@ -548,6 +622,7 @@ async def scrape_blog(
         "skipped": skipped,
         "failed": failed,
         "unfetched": unfetched,
+        "replaced": replaced,
     }
     logger.info("Scrape complete for %s: %s", name, summary)
     return summary

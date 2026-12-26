@@ -171,10 +171,10 @@ class TestContextInjection:
         assert resp.status_code == 200
 
 
-    def test_a_keyword_match_beyond_the_nearest_ten_reaches_the_model(self, client):
+    def test_a_keyword_match_beyond_the_nearest_twenty_reaches_the_model(self, client):
         # The search page ranks by keyword as well; chat must find what it finds.
         nearest = [{"text": f"General guidance about systems, part {n}.", "score": 0.8 - n / 1000,
-                    "expert": "NIST", "title": "Controls"} for n in range(14)]
+                    "expert": "NIST", "title": "Controls"} for n in range(24)]
         wanted = {"text": "AC-11 device lock: initiate a device lock after inactivity.",
                   "score": 0.7, "expert": "NIST", "title": "Controls"}
         weak = {"text": "device lock device lock", "score": 0.1, "expert": "NIST",
@@ -196,6 +196,40 @@ class TestContextInjection:
         assert "initiate a device lock" in sent
         # Keywords do not rescue a passage that is not similar at all.
         assert "device lock device lock" not in sent
+
+
+def _sent_to_the_model(client, stored):
+    """Ask one question over *stored* passages and return what the model was sent."""
+    def search(vector, limit=10, expert=None):
+        return [dict(hit) for hit in stored[:limit]]
+
+    with patch("forge.core.nim_client.chat_completion", new_callable=AsyncMock,
+               return_value=_nim_response()) as mock_nim, \
+         patch("forge.core.embeddings.get_embedding", new_callable=AsyncMock,
+               return_value=[0.1] * 768), \
+         patch("forge.core.qdrant_client.search_vectors", side_effect=search):
+        client.post("/v1/chat/completions", json={"messages": [
+            {"role": "user", "content": "What is required?"}]})
+    return "\n".join(m["content"] for m in mock_nim.call_args.args[0])
+
+
+def _stored_passages(count=30):
+    """Passages the size the chunker makes, each ending in its own marker."""
+    return [{"text": "control " * 60 + f"end-{n:02d}", "score": 0.8 - n / 1000,
+             "expert": "NIST", "title": "NIST.SP.800-171r3.pdf"}
+            for n in range(count)]
+
+
+class TestChatContextSize:
+    def test_the_model_gets_twenty_whole_passages(self, client):
+        sent = _sent_to_the_model(client, _stored_passages())
+        assert [n for n in range(30) if f"end-{n:02d}" in sent] == list(range(20))
+
+    def test_the_budget_can_be_lowered_for_a_small_model_window(self, client):
+        with patch("forge.config.CHAT_CONTEXT_TOKENS", 600):
+            sent = _sent_to_the_model(client, _stored_passages())
+        assert "end-00" in sent
+        assert "end-09" not in sent
 
 
 class TestGuardrails:

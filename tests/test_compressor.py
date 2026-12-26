@@ -1,15 +1,8 @@
-"""Tests for AAAK fact-preserving compression -- 25+ tests.
-
-Covers all compression levels, filler removal, abbreviations,
-code/URL protection, confidence qualifiers, attribution preservation,
-deduplication, ratios, and edge cases.
-"""
+"""Tests for passage compression: spacing is trimmed, words are never changed."""
 import pytest
 
 from forge.layers.compressor import (
     compress,
-    compression_ratio,
-    estimate_savings,
 )
 
 
@@ -36,82 +29,44 @@ class TestLevel0:
 
 
 # ===================================================================
-# Level 1 -- filler removal + abbreviations
+# The words are never changed
 # ===================================================================
 
-class TestLevel1Filler:
-    """Level 1 should remove filler words and phrases."""
-
-    def test_removes_basically(self):
-        result = compress("This is basically correct.", level=1)
-        assert "basically" not in result.lower()
-        assert "correct" in result
-
-    def test_removes_essentially(self):
-        result = compress("It is essentially a wrapper.", level=1)
-        assert "essentially" not in result.lower()
-        assert "wrapper" in result
-
-    def test_removes_it_is_important_to_note_that(self):
-        result = compress(
-            "It is important to note that GPUs are fast.", level=1
-        )
-        assert "important to note" not in result.lower()
-        assert "GPUs are fast" in result
-
-    def test_removes_in_order_to(self):
-        result = compress("In order to train the model, use GPUs.", level=1)
-        assert "in order to" not in result.lower()
-        assert "train" in result
-
-    def test_removes_needless_to_say(self):
-        result = compress("Needless to say, this is correct.", level=1)
-        assert "needless to say" not in result.lower()
-        assert "correct" in result
-
-    def test_preserves_factual_content(self):
-        text = "The model achieves 95.3% accuracy on ImageNet."
-        result = compress(text, level=1)
-        assert "95.3%" in result
-        assert "ImageNet" in result
-
-    def test_multiple_fillers_removed(self):
-        text = "Basically, it is important to note that obviously this works."
-        result = compress(text, level=1)
-        assert "basically" not in result.lower()
-        assert "important to note" not in result.lower()
-        assert "obviously" not in result.lower()
-        assert "works" in result
+# Each of these was once reworded or cut, so the model quoted words that the
+# source does not hold, or lost a condition such as "in the event that".
+_AS_WRITTEN = [
+    "Information that is processed by the system.",
+    "CAs that issue certificates must be audited.",
+    "In the event that a breach occurs, notify the agency.",
+    "Access is denied due to the fact that the token expired.",
+    "Keys are rotated in order to limit exposure.",
+    "Portions must be clearly marked.",
+    "The two methods are essentially equivalent.",
+    "For example, artificial intelligence and machine learning systems.",
+    "The value is approximately 15, greater than or equal to the minimum.",
+    "It is important to note that this is basically, actually and obviously the rule.",
+]
 
 
-class TestLevel1Abbreviations:
-    """Level 1 should apply standard abbreviations."""
+class TestWordsAreNeverChanged:
+    @pytest.mark.parametrize("level", [1, 2])
+    @pytest.mark.parametrize("text", _AS_WRITTEN)
+    def test_the_text_comes_through_as_written(self, text, level):
+        assert compress(text, level=level) == text
 
-    def test_for_example(self):
-        result = compress("For example, PyTorch supports CUDA.", level=1)
-        assert "e.g." in result
-        assert "PyTorch" in result
+    @pytest.mark.parametrize("text", [
+        "A first line\na second line with no full stop",
+        "Notify the agency. Notify the agency.",
+    ])
+    def test_line_breaks_and_repeated_sentences_are_kept(self, text):
+        assert compress(text, level=1) == text
 
-    def test_for_instance(self):
-        result = compress("For instance, use Adam optimizer.", level=1)
-        assert "e.g." in result
+    def test_blank_lines_holding_a_space_are_removed(self):
+        assert compress("one\n \n \n \ntwo", level=1) == "one\n\ntwo"
 
-    def test_machine_learning(self):
-        result = compress("Machine learning is a subset of AI.", level=1)
-        assert "ML" in result
-
-    def test_natural_language_processing(self):
-        result = compress("Natural language processing requires data.", level=1)
-        assert "NLP" in result
-
-    def test_large_language_model(self):
-        result = compress("A large language model can generate text.", level=1)
-        assert "LLM" in result
-
-    def test_preserves_existing_abbreviations(self):
-        result = compress("Use ML and NLP techniques.", level=1)
-        assert "ML" in result
-        assert "NLP" in result
+    def test_extra_spacing_is_removed(self):
+        text = "Line   one.\t\tLine two.\n\n\n\nLine three."
+        assert compress(text, level=1) == "Line one. Line two.\n\nLine three."
 
 
 # ===================================================================
@@ -120,6 +75,26 @@ class TestLevel1Abbreviations:
 
 class TestCodeProtection:
     """Code blocks and inline code should never be compressed."""
+
+    def test_spacing_in_inline_code_is_kept(self):
+        assert compress("Run  `ls   -la`  now.", level=1) == "Run `ls   -la` now."
+
+    def test_a_block_holding_a_backtick_is_kept(self):
+        code = "```\nsep = '`'\nif x:\n    run()\n```"
+        assert compress(code, level=1) == code
+
+    # A later match can take in an earlier one; both must still come back.
+    @pytest.mark.parametrize("text", [
+        "Call https://api.example.gov/v1/`id` to read it.",
+        "Type ` to open.\n```\nrm -rf /tmp/cache\n```\nThen type ` to close.",
+    ])
+    def test_nothing_is_replaced_by_a_placeholder(self, text):
+        assert compress(text, level=1) == text
+
+    @pytest.mark.parametrize("level", [1, 2])
+    def test_indentation_in_a_code_block_is_kept(self, level):
+        code = "```python\ndef f(x):\n    if x:\n        return 1\n```"
+        assert compress(f"Use   this:\n{code}", level=level) == f"Use this:\n{code}"
 
     def test_code_block_preserved(self):
         text = "Basically, use this:\n```python\nimport torch\nbasically = True\n```"
@@ -162,8 +137,7 @@ class TestConfidenceQualifiers:
 
     def test_approximately_context_preserved(self):
         result = compress("The latency is approximately 10ms.", level=1)
-        # "approximately" is abbreviated to "approx." at level 1
-        assert "approx." in result or "approximately" in result
+        assert "approximately" in result
 
     def test_possibly_preserved(self):
         result = compress("This could possibly fail under load.", level=1)
@@ -192,77 +166,13 @@ class TestAttributionPreservation:
 # Level 2 -- deduplication + aggressive trimming
 # ===================================================================
 
-class TestLevel2:
-    """Level 2 adds sentence deduplication and whitespace trimming."""
-
-    def test_deduplicates_sentences(self):
-        text = "The model is fast. The model is accurate. The model is fast."
-        result = compress(text, level=2)
-        assert result.lower().count("the model is fast") == 1
-
-    def test_trims_excessive_whitespace(self):
-        text = "Line 1.\n\n\n\n\nLine 2."
-        result = compress(text, level=2)
-        assert "\n\n\n" not in result
-
-    def test_level_2_also_removes_filler(self):
-        text = "Basically, this is a test. Obviously, it works."
-        result = compress(text, level=2)
-        assert "basically" not in result.lower()
-        assert "obviously" not in result.lower()
-
-    def test_level_2_preserves_code(self):
-        text = "Basically:\n```\nx = 1\nbasically = True\n```"
-        result = compress(text, level=2)
-        assert "basically = True" in result
-
-
 # ===================================================================
 # Compression ratio and statistics
 # ===================================================================
 
-class TestCompressionStats:
-    """Tests for compression_ratio and estimate_savings."""
 
-    def test_ratio_no_compression(self):
-        assert compression_ratio("hello", "hello") == 1.0
-
-    def test_ratio_full_compression(self):
-        assert compression_ratio("hello", "") == 0.0
-
-    def test_ratio_empty_original(self):
-        assert compression_ratio("", "anything") == 1.0
-
-    def test_ratio_partial(self):
-        ratio = compression_ratio("abcdefghij", "abcde")
-        assert ratio == 0.5
-
-    def test_estimate_savings_keys(self):
-        stats = estimate_savings("hello world", "hello")
-        assert "original_chars" in stats
-        assert "compressed_chars" in stats
-        assert "saved_chars" in stats
-        assert "ratio" in stats
-        assert "pct_saved" in stats
-
-    def test_estimate_savings_values(self):
-        stats = estimate_savings("abcdefghij", "abcde")
-        assert stats["original_chars"] == 10
-        assert stats["compressed_chars"] == 5
-        assert stats["saved_chars"] == 5
-        assert stats["ratio"] == 0.5
-        assert stats["pct_saved"] == 50.0
-
-    def test_estimate_savings_empty(self):
-        stats = estimate_savings("", "")
-        assert stats["pct_saved"] == 0.0
-
-    def test_real_compression_reduces_size(self):
-        text = (
-            "It is important to note that basically, for example, "
-            "machine learning is essentially a subset of artificial intelligence. "
-            "In order to train a model, needless to say, you need data."
-        )
-        result = compress(text, level=1)
-        ratio = compression_ratio(text, result)
-        assert ratio < 0.85  # At least 15% reduction
+def test_text_that_imitates_a_placeholder_is_not_expanded():
+    # Each block names the one before it twice, so expanding them doubles each time.
+    text = "`x`" + "".join(
+        f" `\x00PROTECTED_{n}\x00\x00PROTECTED_{n}\x00`" for n in range(16))
+    assert len(compress(text, level=1)) <= len(text)

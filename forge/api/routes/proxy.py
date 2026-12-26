@@ -15,20 +15,20 @@ import time
 from typing import Any, Optional
 
 from fastapi import APIRouter, Header, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from forge import config
+from forge.api.middleware.audit import note, note_chat
 from forge.api.routes.search import rank_by_keywords
 from forge.core import nim_client
 from forge.core.errors import BackendUnavailable
 from forge.config import NIM_MODEL
 from forge.guardrails import actions
+from forge.layers.engine import AFTER_PASSAGES
+from forge.layers.ranker import prefer_current
 
 router = APIRouter(tags=["proxy"])
 logger = logging.getLogger(__name__)
-
-# Bypass header name
-_BYPASS_HEADER = "x-neuralforge-bypass"
 
 
 @router.get("/v1/models")
@@ -68,6 +68,10 @@ async def chat_completions(
 
     if not isinstance(body, dict):
         return _invalid_request("The request body must be a JSON object")
+    try:
+        json.dumps(body, allow_nan=False, ensure_ascii=False).encode()
+    except ValueError:
+        return _invalid_request("The request holds a number or character that JSON cannot carry")
     messages = body.get("messages", [])
     if not messages:
         return _invalid_request("messages is required")
@@ -77,22 +81,101 @@ async def chat_completions(
         return _invalid_request("messages must be a list of objects with a text role")
 
     stream = body.get("stream", False)
-    max_tokens = body.get("max_tokens", 1000)
-    temperature = body.get("temperature", 0.7)
+    options = _model_options(body)
+    ignored = [name for name in _UNSUPPORTED
+               if body.get(name) and not (name == "n" and body["n"] == 1)]
 
     # Check bypass
-    bypass = x_neuralforge_bypass and x_neuralforge_bypass.lower() in ("true", "1", "yes")
+    bypass = (x_neuralforge_bypass or "").lower() in ("true", "1", "yes")
 
     # --- Audit log ---
     _log_proxy_request(messages, stream=stream, bypass=bypass)
 
+    try:
+        response = await _unless_abandoned(
+            request, _complete(messages, stream, options, bypass)
+        )
+    except nim_client.ModelRefused as exc:
+        response = _model_refused_response(exc)
+    if ignored:
+        response.headers["X-NeuralForge-Ignored"] = ", ".join(ignored)
+    return response
+
+
+# Passed on to the model as they are.
+_PASSED_ON = ("top_p", "stop", "seed", "presence_penalty", "frequency_penalty", "response_format",
+              "stream_options")
+# Common options that change the answer and are not supported, so the reply names them.
+_UNSUPPORTED = ("function_call", "functions", "logit_bias", "logprobs", "min_p", "n",
+                "reasoning_effort", "repetition_penalty", "tool_choice", "tools", "top_k",
+                "verbosity")
+
+
+def _model_options(body: dict) -> dict[str, Any]:
+    """The options for the model. Clients send null for the ones a person left empty."""
+    given = {name: value for name, value in body.items() if value is not None}
+    return {
+        "max_tokens": given.get("max_completion_tokens", given.get("max_tokens", 1000)),
+        "temperature": given.get("temperature", 0.7),
+        **{name: given[name] for name in _PASSED_ON if name in given},
+    }
+
+
+async def _ask_model(messages: list[dict], options: dict[str, Any]) -> dict | None:
+    """The model's whole answer, or None if the server fails. Notes what it took."""
+    options = {name: value for name, value in options.items() if name != "stream_options"}
+    started = time.monotonic()
+    result = await nim_client.chat_completion(messages, **options)
+    _note_model(started, (result or {}).get("usage"))
+    return result
+
+
+def _note_model(started: float, usage: dict | None) -> None:
+    note_chat(
+        model=config.NIM_MODEL, model_ms=_since(started),
+        **{key: (usage or {}).get(key) for key in ("prompt_tokens", "completion_tokens")},
+    )
+
+
+def _wants_json(options: dict[str, Any]) -> bool:
+    wanted = options.get("response_format")
+    return isinstance(wanted, dict) and wanted.get("type", "text") != "text"
+
+
+async def _unless_abandoned(request: Request, work) -> Response:
+    """Await *work*, or stop it as soon as the client hangs up.
+
+    A model otherwise keeps generating an answer that nobody will read.
+    """
+    task = asyncio.ensure_future(work)
+    hung_up = asyncio.ensure_future(_disconnect(request))
+    try:
+        await asyncio.wait({task, hung_up}, return_when=asyncio.FIRST_COMPLETED)
+        if task.done():
+            return task.result()
+        note(error="client left")
+        return Response(status_code=499)  # nobody reads this but the audit log
+    finally:
+        hung_up.cancel()
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+async def _disconnect(request: Request) -> None:
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+
+
+async def _complete(
+    messages: list[dict], stream: bool, options: dict[str, Any], bypass: bool
+) -> Response:
+    """Answer a checked request: input rails, retrieval, model, output rails."""
     if bypass:
         # Direct passthrough to NIM
         if stream:
-            return await _stream_response(messages, max_tokens, temperature)
-        result = await nim_client.chat_completion(
-            messages, max_tokens=max_tokens, temperature=temperature
-        )
+            return await _stream_response(messages, options)
+        result = await _ask_model(messages, options)
         if result is None:
             return _nim_error_response()
         return JSONResponse(content=result)
@@ -115,10 +198,8 @@ async def chat_completions(
                 "With guardrails on, the last user message must contain text"
             )
         if stream:
-            return await _stream_response(messages, max_tokens, temperature)
-        result = await nim_client.chat_completion(
-            messages, max_tokens=max_tokens, temperature=temperature
-        )
+            return await _stream_response(messages, options)
+        result = await _ask_model(messages, options)
         if result is None:
             return _nim_error_response()
         return JSONResponse(content=result)
@@ -143,8 +224,10 @@ async def chat_completions(
         messages = _replace_last_user(messages, effective_query)
 
     # --- Retrieve context ---
-    context_text = ""
+    started = time.monotonic()
+    rules = evidence = ""
     experts_referenced = []
+    passages: list[dict] = []
     retrieval_error = None
     try:
         from forge.api.main import get_graph_engine
@@ -158,22 +241,24 @@ async def chat_completions(
             if vec is None:
                 raise BackendUnavailable("embedding service")
             hits = await asyncio.to_thread(
-                qdrant_client.search_vectors, vec,
-                limit=limit * config.SEARCH_CANDIDATE_MULTIPLIER, expert=expert
+                qdrant_client.search_candidates, vec,
+                limit * config.SEARCH_CANDIDATE_MULTIPLIER, expert
             )
             # Retrieval filter: weak matches would only mislead the model.
             close = [h for h in hits if h.get("score", 0.0) >= config.RETRIEVAL_MIN_SCORE]
             # Ranked as the search page ranks, so chat finds what search finds.
-            return rank_by_keywords(close, q)[:limit]
+            return prefer_current(rank_by_keywords(close, q), limit)
 
         ctx = await get_context(
             query=effective_query,
-            max_tokens=2000,
+            max_tokens=config.CHAT_CONTEXT_TOKENS,
+            passages=config.CHAT_PASSAGES,
             graph_engine=engine,
             search_fn=_search_fn,
         )
-        context_text = ctx.as_text()
+        rules, evidence = ctx.layer_0, ctx.evidence()
         experts_referenced = ctx.experts_referenced
+        passages = ctx.passages
     except BackendUnavailable as exc:
         retrieval_error = str(exc)
         logger.error("Answering without context: %s", exc)
@@ -181,14 +266,16 @@ async def chat_completions(
         retrieval_error = "context retrieval unavailable"
         logger.warning("Context retrieval failed (non-fatal): %s", exc)
 
+    note_chat(
+        retrieval_ms=_since(started), passages=len(passages), retrieval_error=retrieval_error
+    )
+
     # --- Inject context into messages ---
+    # Documents are untrusted: only our rules get the system role.
     augmented_messages = list(messages)
-    if context_text:
-        # Insert context as a system message before the user messages
-        context_msg = {
-            "role": "system",
-            "content": context_text,
-        }
+    if evidence:
+        augmented_messages = _prepend_to_last_user(messages, f"{evidence}\n\n{AFTER_PASSAGES}")
+    if rules:
         # Insert after existing system messages
         insert_idx = 0
         for i, msg in enumerate(augmented_messages):
@@ -196,24 +283,22 @@ async def chat_completions(
                 insert_idx = i + 1
             else:
                 break
-        augmented_messages.insert(insert_idx, context_msg)
+        augmented_messages.insert(insert_idx, {"role": "system", "content": rules})
 
     # --- Generate ---
     # An output rail needs the whole answer, so guarded streams are buffered.
     if stream and not rails:
-        response = await _stream_response(augmented_messages, max_tokens, temperature)
+        response = await _stream_response(augmented_messages, options)
         if retrieval_error:
             response.headers["X-NeuralForge-Retrieval"] = "unavailable"
         return response
 
-    result = await nim_client.chat_completion(
-        augmented_messages, max_tokens=max_tokens, temperature=temperature
-    )
+    result = await _ask_model(augmented_messages, options)
     if result is None:
         return _nim_error_response()
 
     # --- Output guardrails ---
-    response_text = ""
+    response_text = caution = ""
     try:
         response_text = result["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError):
@@ -221,24 +306,30 @@ async def chat_completions(
 
     if rails and response_text:
         try:
-            output_check = await rails.check_output(effective_query, response_text)
+            output_check = await rails.check_output(effective_query, response_text, evidence)
         except BackendUnavailable as exc:
             return _guardrails_error_response(exc)
         if not output_check["allowed"]:
             return _blocked_response("Output blocked by guardrails")
         # Use the potentially modified response
-        if output_check.get("response") != response_text:
-            result["choices"][0]["message"]["content"] = output_check["response"]
+        checked = output_check["response"]
+        if _wants_json(options) and checked.startswith(response_text):
+            caution = checked[len(response_text):].strip()  # added text would break the JSON
+        elif checked != response_text:
+            result["choices"][0]["message"]["content"] = checked
 
     # --- Add provenance metadata ---
-    if experts_referenced or retrieval_error:
+    if experts_referenced or retrieval_error or caution:
         provenance = {
             "experts_referenced": experts_referenced,
-            "context_injected": bool(context_text),
+            "context_injected": bool(evidence),
+            "passages": passages,
             "guardrails_applied": guardrails.enabled if guardrails else False,
         }
         if retrieval_error:
             provenance["retrieval_error"] = retrieval_error
+        if caution:
+            provenance["caution"] = caution
         # Add as a custom field in the response
         result["neuralforge_provenance"] = provenance
 
@@ -254,35 +345,46 @@ async def chat_completions(
 # Helpers
 # -----------------------------------------------------------------------
 
-async def _stream_response(messages: list[dict], max_tokens: int, temperature: float):
+def _since(started: float) -> int:
+    """Milliseconds since *started*, a ``time.monotonic()`` reading."""
+    return round((time.monotonic() - started) * 1000)
+
+
+async def _stream_response(messages: list[dict], options: dict[str, Any]):
     """Stream SSE chunks from NIM.
 
     The first chunk is awaited before the response starts, so a backend that
     fails outright still produces a real error status.
     """
-    stream = nim_client.stream_completion(
-        messages, max_tokens=max_tokens, temperature=temperature
-    )
+    started, usage = time.monotonic(), None
+    stream = nim_client.stream_completion(messages, **options)
     try:
         first = await anext(stream)
     except StopAsyncIteration:
         return _nim_error_response()
+    except nim_client.ModelRefused:
+        raise
     except Exception as exc:
         logger.error("Streaming failed before the first chunk: %s", exc)
         return _nim_error_response()
 
     async def _generate():
+        nonlocal usage
         try:
             yield f"data: {json.dumps(first)}\n\n"
             async for chunk in stream:
+                usage = chunk.get("usage") or usage  # sent last, if the client asked
                 yield f"data: {json.dumps(chunk)}\n\n"
             yield "data: [DONE]\n\n"
         except Exception as exc:
             logger.error("Streaming error: %s", exc)
+            note(error="model stream failed")
             error_chunk = {
                 "error": {"message": "NIM stream failed", "type": "server_error"},
             }
             yield f"data: {json.dumps(error_chunk)}\n\n"
+        finally:
+            _note_model(started, usage)
 
     return StreamingResponse(
         _generate(),
@@ -361,12 +463,36 @@ def _replace_last_user(messages: list[dict], text: str) -> list[dict]:
     return updated
 
 
+def _prepend_to_last_user(messages: list[dict], text: str) -> list[dict]:
+    """Copy *messages* with *text* ahead of the last user message's own content."""
+    updated = list(messages)
+    for i in range(len(updated) - 1, -1, -1):
+        if updated[i].get("role") == "user":
+            content = updated[i].get("content")
+            joined: Any = (
+                [{"type": "text", "text": text}, *content] if isinstance(content, list)
+                else f"{text}\n\n{content}"
+            )
+            updated[i] = {**updated[i], "content": joined}
+            break
+    return updated
+
+
 def _guardrails_error_response(exc: Exception):
     """Return 503 when the rails cannot run; never skip them."""
     return JSONResponse(
         status_code=503,
         content={"error": {"message": str(exc), "type": "server_error",
                            "code": "guardrails_unavailable"}},
+    )
+
+
+def _model_refused_response(exc: Exception):
+    """Pass on what the model server says is wrong with the request."""
+    return JSONResponse(
+        status_code=400,
+        content={"error": {"message": f"The model refused the request: {exc}",
+                           "type": "invalid_request_error", "code": "model_refused"}},
     )
 
 

@@ -6,8 +6,6 @@ requests>=2.32.0
 # 2.8 bounds compressed and chunked replies, which MAX_FETCH_MB relies on.
 urllib3>=2.8.0
 python-multipart>=0.0.9
-aiofiles>=24.1.0
-tritonclient[http]>=2.49.0
 tokenizers>=0.20.0
 nemoguardrails>=0.25,<0.26
 trafilatura>=2.0.0

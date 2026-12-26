@@ -13,7 +13,7 @@ services:
     command: tritonserver --model-repository=/models
 
   qdrant:
-    image: qdrant/qdrant:latest
+    image: qdrant/qdrant:v1.21.0
     environment:
       QDRANT__TELEMETRY_DISABLED: "true"  # no usage statistics leave the machine
     ports:

@@ -5,9 +5,11 @@ The top-level :func:`load_document` dispatches to the correct loader
 based on file extension.
 """
 import csv
+import errno
 import html
 import importlib.util
 import io
+import itertools
 import json
 import logging
 import os
@@ -15,6 +17,7 @@ import subprocess
 import sys
 import threading
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Optional
 
@@ -44,10 +47,19 @@ def too_large() -> DocumentTooLarge:
     )
 
 
+def is_withdrawn(text: str) -> bool:
+    """Whether a document opens with NIST's notice that it has been withdrawn."""
+    opening = " ".join(text[:4000].split())
+    return ("Withdrawn NIST Technical Series Publication" in opening
+            and "has been withdrawn" in opening)
+
+
 def _read_part(archive, name: str) -> str:
     # A small zip can expand to gigabytes and can lie about its size, so read
     # no further than the limit. zipfile can only bound deflate while unpacking.
     part = archive.getinfo(name)
+    if part.flag_bits & 1:
+        raise UnsupportedDocument("This DOCX needs a password. Remove it and re-upload.")
     if part.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
         raise UnsupportedDocument(
             "DOCX uses a compression method that Word does not; save it again and re-upload."
@@ -320,7 +332,7 @@ def load_csv(filepath: str) -> dict:
 
     with open(filepath, "r", encoding="utf-8", errors="replace", newline="") as f:
         reader = csv.reader(f)
-        headers = next(reader, None)
+        headers = next((row for row in reader if any(map(str.strip, row))), None)
         if headers is None:
             return {
                 "text": "",
@@ -334,8 +346,9 @@ def load_csv(filepath: str) -> dict:
         limit, size, count = config.MAX_UPLOAD_MB * 1024 * 1024, 0, 0
         for count, row in enumerate(reader, start=1):
             parts = []
-            for header, value in zip(headers, row):
-                parts.append(f"{header}: {value}")
+            for header, value in itertools.zip_longest(headers, row):
+                if value is not None:
+                    parts.append(f"{header}: {value}" if header else value)
             lines.append(f"Row {count}: " + " | ".join(parts))
             size += len(lines[-1])
             if size > limit:
@@ -399,7 +412,18 @@ def load_document(filepath: str) -> dict:
         raise ValueError(
             f"Unsupported file type '{ext}'. Supported: {supported}"
         )
-    document = loader(filepath)
+    try:
+        document = loader(filepath)
+    except (zipfile.BadZipFile, zlib.error, EOFError, UnicodeDecodeError, csv.Error,
+            NotImplementedError, OSError) as exc:
+        # A damaged zip can point outside itself, which the system calls an
+        # invalid argument. Any other fault in reading the disk is the server's.
+        if isinstance(exc, OSError) and exc.errno != errno.EINVAL:
+            raise
+        logger.warning("Could not read a %s file: %s", ext, type(exc).__name__)
+        raise UnsupportedDocument(
+            f"This {ext} file is damaged or is not really a {ext} file."
+        ) from exc
     if len(document.get("text", "")) > config.MAX_UPLOAD_MB * 1024 * 1024:
         raise too_large()
     return document

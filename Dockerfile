@@ -8,13 +8,8 @@ FROM ${RAPIDS_IMAGE}
 
 WORKDIR /app
 
-# The RAPIDS base runs as the unprivileged "rapids" user; apt needs root.
+# The RAPIDS base runs as the unprivileged "rapids" user; installing needs root.
 USER root
-
-# System deps — ffmpeg for media ingestion
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends ffmpeg && \
-    rm -rf /var/lib/apt/lists/*
 
 # Python deps — separate layer for caching
 COPY requirements.txt .
@@ -38,4 +33,4 @@ HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
 
 # One worker: the graph store and scheduler live in process memory, so extra
 # workers would overwrite each other's graph files and repeat every job.
-CMD ["uvicorn", "forge.api.main:app", "--host", "0.0.0.0", "--port", "8090", "--workers", "1"]
+CMD ["uvicorn", "forge.api.main:app", "--host", "0.0.0.0", "--port", "8090", "--workers", "1", "--timeout-graceful-shutdown", "5", "--no-access-log"]

@@ -1,5 +1,6 @@
 """Graph REST API -- full CRUD + cuGraph-powered queries."""
 import logging
+from contextlib import contextmanager
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
@@ -53,6 +54,16 @@ def _get_engine():
     return engine
 
 
+@contextmanager
+def _checked():
+    """Report a value the graph cannot hold, such as NaN, as the caller's error."""
+    try:
+        yield
+    except ValueError as exc:
+        # The reply names no value: it could not carry one of these either.
+        raise HTTPException(status_code=422, detail="A value here cannot be stored as JSON") from exc
+
+
 # --- Node CRUD ---
 
 @router.post("/nodes", status_code=201)
@@ -64,12 +75,13 @@ async def create_node(req: CreateNodeRequest):
     except ValueError:
         raise HTTPException(status_code=400, detail=f"Invalid node_type: {req.node_type}")
 
-    node = engine.add_node(
-        name=req.name,
-        node_type=node_type,
-        description=req.description,
-        metadata=req.metadata,
-    )
+    with _checked():
+        node = engine.add_node(
+            name=req.name,
+            node_type=node_type,
+            description=req.description,
+            metadata=req.metadata,
+        )
     engine.store.save()
     return node.model_dump()
 
@@ -115,10 +127,13 @@ async def update_node(node_id: str, req: UpdateNodeRequest):
     if not mask.any():
         raise HTTPException(status_code=404, detail="Node not found")
 
+    with _checked():
+        engine.store.check_text(req.description)
+        metadata = engine.store._serialize_json(req.metadata or {})
     if req.description is not None:
         engine.store.nodes_df.loc[mask, "description"] = req.description
     if req.metadata is not None:
-        engine.store.nodes_df.loc[mask, "metadata"] = engine.store._serialize_json(req.metadata)
+        engine.store.nodes_df.loc[mask, "metadata"] = metadata
 
     engine.store.save()
     node = engine.store.get_node(node_id)
@@ -148,16 +163,17 @@ async def create_edge(req: CreateEdgeRequest):
     if engine.store.get_node(req.target_id) is None:
         raise HTTPException(status_code=404, detail=f"Target node {req.target_id} not found")
 
-    edge = engine.add_edge(
-        source_id=req.source_id,
-        target_id=req.target_id,
-        edge_type=edge_type,
-        weight=req.weight,
-        confidence=req.confidence,
-        source=source_enum,
-        evidence=req.evidence,
-        metadata=req.metadata,
-    )
+    with _checked():
+        edge = engine.add_edge(
+            source_id=req.source_id,
+            target_id=req.target_id,
+            edge_type=edge_type,
+            weight=req.weight,
+            confidence=req.confidence,
+            source=source_enum,
+            evidence=req.evidence,
+            metadata=req.metadata,
+        )
     engine.store.save()
     return edge.model_dump()
 
@@ -179,7 +195,8 @@ async def update_edge(edge_id: str, req: UpdateEdgeRequest):
     if not fields:
         raise HTTPException(status_code=400, detail="No fields to update")
 
-    edge = engine.store.update_edge(edge_id, **fields)
+    with _checked():
+        edge = engine.store.update_edge(edge_id, **fields)
     if edge is None:
         raise HTTPException(status_code=404, detail="Edge not found")
 

@@ -6,6 +6,7 @@ output rail cautions about experts the knowledge graph does not contain.
 Without *nemoguardrails* installed the engine is disabled.  Once enabled, a
 rail that cannot run fails the request rather than letting it through.
 """
+import asyncio
 import logging
 import os
 
@@ -80,11 +81,19 @@ class GuardrailsEngine:
     async def _check(self, messages: list[dict], rail_type):
         assert self._rails is not None  # callers check this first
         try:
-            return await self._rails.check_async(messages, rail_types=[rail_type])
+            # The model library alone waits 10 minutes, three times over.
+            return await asyncio.wait_for(
+                self._rails.check_async(messages, rail_types=[rail_type]),
+                timeout=config.NIM_TIMEOUT,
+            )
         except Exception as exc:
             # The message may quote the text being checked, so log only the type.
             logger.error("%s rails could not run: %s", rail_type.value, type(exc).__name__)
             raise BackendUnavailable("guardrails") from exc
+        finally:
+            # NeMo keeps every conversation it has seen, passages included. Each
+            # check stands alone, so nothing here is ever looked up again.
+            self._rails.events_history_cache.clear()
 
     # ------------------------------------------------------------------
     # Input rails
@@ -130,9 +139,9 @@ class GuardrailsEngine:
     # ------------------------------------------------------------------
 
     async def check_output(
-        self, query: str, response: str, context: dict | None = None
+        self, query: str, response: str, passages: str = ""
     ) -> dict:
-        """Check the model's answer before it is returned.
+        """Check the model's answer against *passages*, the text it was given.
 
         Returns
         -------
@@ -147,7 +156,8 @@ class GuardrailsEngine:
         if not self.enabled or self._rails is None:
             return {"allowed": True, "response": response, "provenance": {}}
 
-        messages = [
+        messages: list[dict] = [
+            {"role": "context", "content": {"passages": passages}},
             {"role": "user", "content": query},
             {"role": "assistant", "content": response},
         ]
@@ -157,57 +167,3 @@ class GuardrailsEngine:
             return {"allowed": False, "response": response, "provenance": {}}
         final = result.content if result.status == RailStatus.MODIFIED else response
         return {"allowed": True, "response": final, "provenance": {}}
-
-    # ------------------------------------------------------------------
-    # Full guarded pipeline
-    # ------------------------------------------------------------------
-
-    async def guarded_generate(
-        self,
-        query: str,
-        context: dict | None = None,
-        generate_fn=None,
-    ) -> dict:
-        """Full guarded generation: input rails -> generate -> output rails.
-
-        Parameters
-        ----------
-        query:
-            The user query.
-        context:
-            Optional retrieval context dict.
-        generate_fn:
-            Async callable ``(query, context) -> str`` for the actual LLM
-            generation.  When *None*, returns the query echo (useful for
-            testing the rail pipeline in isolation).
-
-        Returns
-        -------
-        dict
-            ``{response: str, input_check: dict, output_check: dict}``
-        """
-        # 1. Input rails
-        input_check = await self.check_input(query)
-        if not input_check["allowed"]:
-            return {
-                "response": f"[BLOCKED] {input_check['reason']}",
-                "input_check": input_check,
-                "output_check": {},
-            }
-
-        effective_query = input_check["scrubbed_query"]
-
-        # 2. Generate
-        if generate_fn is not None:
-            response = await generate_fn(effective_query, context or {})
-        else:
-            response = effective_query  # echo for testing
-
-        # 3. Output rails
-        output_check = await self.check_output(effective_query, response, context)
-
-        return {
-            "response": output_check["response"],
-            "input_check": input_check,
-            "output_check": output_check,
-        }
