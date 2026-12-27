@@ -21,3 +21,8 @@ def test_web_footer_names_the_package_version():
 
 def test_scraper_user_agent_names_the_package_version():
     assert _HEADERS["User-Agent"].startswith(f"NeuralForge/{forge.__version__} ")
+
+
+def test_the_release_badge_of_the_readme_shows_it():
+    badge = Path(__file__).resolve().parents[1] / "docs" / "badges" / "release.svg"
+    assert f">v{forge.__version__}<" in badge.read_text()

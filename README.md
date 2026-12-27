@@ -10,29 +10,31 @@
   </p>
 </p>
 
-<p align="center">
-  <img src="https://img.shields.io/badge/NVIDIA-NIM-76B900?style=for-the-badge&logo=nvidia" alt="NIM">
-  <img src="https://img.shields.io/badge/NVIDIA-Triton-76B900?style=for-the-badge&logo=nvidia" alt="Triton">
-  <img src="https://img.shields.io/badge/NVIDIA-NeMo_Guardrails-76B900?style=for-the-badge&logo=nvidia" alt="NeMo Guardrails">
-  <img src="https://img.shields.io/badge/NVIDIA-RAPIDS_cuGraph-76B900?style=for-the-badge&logo=nvidia" alt="RAPIDS cuGraph">
-  <img src="https://img.shields.io/badge/NVIDIA-CUDA-76B900?style=for-the-badge&logo=nvidia" alt="CUDA">
-</p>
+<div align="center">
 
-<p align="center">
-  <a href="https://github.com/NathanMaine/neuralforge/releases"><img src="https://img.shields.io/github/v/release/NathanMaine/neuralforge?style=flat-square" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/python-3.12-blue?style=flat-square" alt="Python 3.12">
-  <img src="https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square" alt="License">
-  <img src="https://img.shields.io/badge/status-active_development-green?style=flat-square" alt="Status">
-</p>
+[![NVIDIA NIM](docs/badges/nim.svg)](docs/NVIDIA_STACK.md#nim-nvidia-inference-microservice)
+[![NVIDIA Triton](docs/badges/triton.svg)](docs/NVIDIA_STACK.md#triton-inference-server)
+[![NVIDIA NeMo Guardrails](docs/badges/nemo-guardrails.svg)](docs/NVIDIA_STACK.md#nemo-guardrails)
+[![NVIDIA RAPIDS cuGraph](docs/badges/rapids-cugraph.svg)](docs/NVIDIA_STACK.md#rapids-cugraph)
+[![NVIDIA CUDA](docs/badges/cuda.svg)](docs/NVIDIA_STACK.md#cuda)
+
+[![Latest release](docs/badges/release.svg)](https://github.com/NathanMaine/neuralforge/releases)
+[![Python 3.12](docs/badges/python.svg)](docs/SETUP_WITHOUT_GPU.md#what-you-need)
+[![License: Apache 2.0](docs/badges/license.svg)](LICENSE)
+[![Status: active development](docs/badges/status.svg)](#status-and-known-limitations)
+
+</div>
 
 ---
 
-<p align="center">
-  <a href="docs/demo/videos/neuralforge-walkthrough.mp4"><img src="docs/demo/gifs/01-hero-walkthrough.gif" alt="NeuralForge end-to-end demo: upload, search, ask, refusals, graph and data clean-up" width="100%"></a>
-</p>
+<div align="center">
 
-<p align="center"><em>Upload documents, search them, ask a local model, see what gets refused, and clear out an outdated policy. Recorded against a throwaway local stack with fictional data.
-<a href="docs/demo/videos/neuralforge-walkthrough.mp4">Watch the video (MP4)</a>.</em></p>
+[<img src="docs/demo/gifs/01-hero-walkthrough.gif" alt="NeuralForge end-to-end demo: upload, search, ask, refusals, graph and data clean-up" width="100%">](docs/demo/videos/neuralforge-walkthrough.mp4)
+
+*Upload documents, search them, ask a local model, see what gets refused, and clear out an outdated policy. Recorded against a throwaway local stack with fictional data.*
+[*Watch the video (MP4)*](docs/demo/videos/neuralforge-walkthrough.mp4)
+
+</div>
 
 > **Status: active development / reference architecture.** Ingestion, retrieval, chat, guardrails and expert discovery have been run end to end on a laptop with a CPU-only Triton and Ollama standing in for NIM ([setup](docs/SETUP_WITHOUT_GPU.md)). On an NVIDIA DGX Spark, ingestion, retrieval, chat and guardrails have been run with Triton on the GPU, cuGraph installed and the bundled NIM container serving Llama 3.1 8B. x86 hosts have not been tried. See [Status and Known Limitations](#status-and-known-limitations).
 
