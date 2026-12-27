@@ -172,3 +172,11 @@ def test_no_cell_of_a_csv_is_dropped(tmp_path, content, kept):
 def test_a_scrape_of_no_articles_is_refused(client, wanted):
     answer = client.post("/api/ingest/blog", json={**BLOG, "max_articles": wanted})
     assert answer.status_code == 422
+
+
+def test_a_scrape_reads_no_more_articles_than_were_asked_for(client, monkeypatch):
+    monkeypatch.setattr(blog_scraper, "SCRAPE_REQUEST_DELAY", 0)
+    with patch.object(blog_scraper, "discover_articles", return_value=[f"https://blog.example/{n}" for n in range(5)]), \
+         patch.object(blog_scraper, "extract_article", return_value=None) as read:
+        client.post("/api/ingest/blog", json={**BLOG, "max_articles": 3})
+    assert read.call_count == 3

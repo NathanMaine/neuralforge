@@ -118,18 +118,62 @@ stateDiagram-v2
 | `conversation_miner.py` | Claude/ChatGPT/Slack export parsing into chunks |
 | `url_guard.py` | Refuses blog URLs that resolve to private addresses |
 
+### Data Clean-up (`forge/cleanup/`)
+
+Finds outdated documents, keeps them out of answers and removes them after approval. The [README](../README.md#data-clean-up) explains how to use it, and the [specification](DATA_CLEANUP_SPEC.md) has the rules and guards in full.
+
+| Module | Responsibility |
+|:---|:---|
+| `record.py` | The decisions, in `cleanup/decisions.json`. This is the truth, and the index holds a copy of what search needs |
+| `library.py` | The stored documents, put together from their passages; writes decisions to the passages |
+| `loading.py` | What holds for a text that is about to be stored: its marks, or that it was removed |
+| `publications.py` | Reads the number and edition of NIST SP, FIPS and DoD publications |
+| `rules.py` | What shows that a document is outdated: its own words, another document's, or the names |
+| `model_check.py` | Has the chat model compare each document with the ones closest to it. It can only suggest |
+| `trial.py` | Asks the question sets with a document left out, and compares the passages that chat would use |
+| `steps.py` | What may be hidden, brought back or removed, and what speaks against it |
+| `suggestions.py` | The approval list, the reports of past runs, and the answers |
+| `removal.py` | Backups, deleting and restoring |
+| `run.py` | One run, from reading the library to the new approval list |
+
+```mermaid
+flowchart TD
+  start["A run: every week, or Run now"] --> right["Finish removals that stopped halfway; make the marks follow the record"]
+  right --> rules["Rules look for outdated documents"]
+  rules --> certain{"Certain, and marking allowed?"}
+  certain -- "yes" --> mark["Mark it"]
+  certain -- "no" --> list
+  rules --> model["The model compares documents that are close to each other"]
+  model --> list["Approval list"]
+  mark --> trial["Ask the question sets without each outdated document"]
+  right --> trial
+  trial --> safe{"Nothing speaks against it, and hiding allowed?"}
+  safe -- "yes" --> hide["Hide it"]
+  safe -- "no" --> list
+  right --> waited["Hidden for 30 days: offer its removal"]
+  waited --> list
+  list --> person{"A person answers"}
+  person -- "accept" --> act["Done at once; a removal writes its backup first"]
+  person -- "keep" --> remember["Recorded, and not asked again"]
+```
+
+- **Record first, index second.** A decision is saved before the passages are changed. If the database fails in between, the next run makes the passages follow.
+- **Loaders ask first.** An upload gets the marks that were decided for its text. An article has one decision for all its texts and addresses. A removed upload is refused, and a removed article is skipped.
+- **Only fields change.** Marking, hiding and bringing back leave the ids, texts and vectors of the passages as they are.
+- **Hidden passages are filtered inside the search,** so they never take a place in the results.
+
 ### Retrieval Layers (`forge/layers/`)
 
 | Module | Responsibility |
 |:---|:---|
 | `engine.py` | 4-layer context assembly with budget allocation |
 | `compressor.py` | AAAK (Always Ask, Always Keep) compression: removes extra spacing from passages without changing their words |
-| `ranker.py` | Token budget allocation across layers, passages that define a number the question names first, current documents ahead of withdrawn ones |
+| `ranker.py` | Token budget allocation across layers, passages that define a number the question names first, current documents ahead of outdated ones |
 
 **Budget allocation strategy:**
 
 ```
-Layer 0 (Identity):    Its own size, about 65 tokens; notes on withdrawn documents add up to 120
+Layer 0 (Identity):    Its own size, about 65 tokens; each of up to four notes on outdated documents adds 40 to 60
 Layer 1 (Graph):       Its own size, at most a fifth when passages follow; nothing when there are no graph lines
 Layer 3 (Deep):        About a third, only for a caller that runs a deep search
 Layer 2 (Compressed):  Everything the other layers leave
@@ -150,6 +194,7 @@ Layer 2 (Compressed):  Everything the other layers leave
 |:---|:---|
 | `discovery_worker.py` | Periodic expert relationship discovery (every 6h default) |
 | `scrape_worker.py` | Daily blog scraping for monitored sources |
+| `cleanup_worker.py` | Weekly data clean-up run (Sunday 03:00 by default) |
 | `scheduler.py` | APScheduler-based job scheduling |
 
 ---
@@ -161,8 +206,10 @@ flowchart TD
   source["Documents, blogs, chat exports"] --> load["Load or scrape"]
   load --> pii["Mask personal data"]
   pii --> cut["Cut into passages; document uploads restart at control headings"]
-  cut --> embed["Embed with Triton (768 dimensions)"]
-  embed --> upsert["Upsert to Qdrant; ids come from the content"]
+  cut --> decided{"Was this text removed by the data clean-up?"}
+  decided -- "yes" --> refused["An upload gets 409, unless it asks to restore; a scrape skips it"]
+  decided -- "no, or it is a chat" --> embed["Embed with Triton (768 dimensions)"]
+  embed --> upsert["Upsert to Qdrant with the marks decided earlier; ids come from the content"]
   upsert --> stored{"Anything stored?"}
   stored -- "no" --> failed["502 for an upload: safe to retry"]
   stored -- "yes" --> expert["Add the creator as an expert node"]
@@ -177,12 +224,12 @@ flowchart TD
 flowchart TD
   guard["Mask the history and judge the last message"] --> graph_ctx["Read graph lines that match the question text"]
   graph_ctx --> embed["Embed the question with Triton"]
-  embed --> near["60 nearest candidates from Qdrant"]
-  near --> current["If any is withdrawn, add the 60 nearest current ones"]
+  embed --> near["60 nearest candidates from Qdrant, hidden ones left out"]
+  near --> current["If any is outdated, add the 60 nearest current ones, and those still required for what the question is about"]
   current --> number["If the question names a control or clause number, look up the passages that define it"]
   number --> floor["Drop passages below RETRIEVAL_MIN_SCORE, except defining ones"]
   floor --> rank["Take turns between similarity and BM25 order"]
-  rank --> keep["Keep 20: up to 10 defining ones first; withdrawn ones last, at most 5, labelled"]
+  rank --> keep["Keep 20: up to 10 defining ones first; outdated ones last, at most 5, labelled"]
   keep --> budget["Trim spacing; fit what the graph lines leave of CHAT_CONTEXT_TOKENS (4000)"]
   budget --> model["Model server answers"]
   model --> attribution["Attribution check and provenance"]
@@ -199,7 +246,7 @@ flowchart TD
 
 - **Collection:** `neuralforge` (configurable)
 - **Vector size:** 768 dimensions (nomic-embed-text v1.5)
-- **Payload fields:** text, creator, title, source, source_type, chunk_index, ingested_at, `withdrawn` on passages of withdrawn documents, and `required_for` where a rule still requires the withdrawn edition
+- **Payload fields:** text, creator, title, source, source_type, chunk_index, ingested_at, and `fingerprint`, a hash of the whole text that was stored with it. Passages of outdated documents also carry `withdrawn`, and where they apply `hidden`, `reason`, `replaced_by` and `required_for`. `marks_before` keeps the own marks of an earlier upload's passages while they carry those of the newer one
 - **Persistence:** Docker volume (`qdrant-data`)
 
 ### Graph Store (Parquet)
@@ -208,6 +255,14 @@ flowchart TD
 - **Files:** `nodes.parquet`, `edges.parquet`
 - **Location:** `data/graph/` (Docker volume `forge-data`)
 - **In-memory:** cuGraph (GPU) or networkx (CPU fallback)
+
+### Clean-up Files (JSON)
+
+- **Location:** `data/cleanup/` (Docker volume `forge-data`)
+- **`decisions.json`:** every decision, with its history. If it cannot be read, or is missing beside backups, nothing is marked, hidden or removed, uploads are stored with a note, scrapes stop, and search goes on
+- **`approval_list.json`:** the suggestions and the last ten reports. A run makes it again
+- **`checked.json`:** the model's reply for each pair of texts, so that a pair is asked about once. A reply that cannot be read is not kept, so the next run asks again
+- **`backups/*.jsonl.gz`:** one file for each removal, with the id, vector and fields of every passage, and a checksum in its first line
 
 ### NIM Model Cache
 
@@ -224,3 +279,4 @@ flowchart TD
 - **Embedding:** Batched requests to Triton (configurable batch size)
 - **Graph:** Periodic reload from Parquet store (default 300s)
 - **Workers:** APScheduler with configurable intervals
+- **Data clean-up:** one run at a time, in the background of the API process. Each change holds the same lock for its document as an upload or a deletion. A run that is going on when the server stops is ended first, and its report says so

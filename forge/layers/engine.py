@@ -12,6 +12,7 @@ from typing import Optional
 
 from pydantic import BaseModel, Field
 
+from forge.config import LEVEL_2
 from forge.layers.compressor import compress
 from forge.core.errors import BackendUnavailable
 from forge.layers.ranker import allocate_budget, estimate_tokens, outdated, truncate_to_budget
@@ -43,11 +44,22 @@ _WITHDRAWN_NOTE = (
     "passage answers or a current rule requires that edition, and say it is withdrawn."
 )
 
-# Added when any passage is from a withdrawn edition that the question is about.
+# Added when any passage is from a document that is outdated for another reason.
+_OUTDATED_NOTE = (
+    "Passages whose status starts with OUTDATED are from documents that no longer apply. "
+    "Prefer the other passages. Use a marked one only where no other passage answers or a "
+    "current rule requires that edition, and say it is outdated."
+)
+
+# Added when any passage is from an outdated edition that the question is about.
+_LEVEL_2_NOTE = (
+    "Passages with the status REQUIRED FOR CMMC LEVEL 2 are from an edition that its publisher "
+    "has replaced. 32 CFR 170 still assesses CMMC Level 2 against NIST SP 800-171 Rev. 2, so "
+    "treat them as current for Level 2."
+)
 _REQUIRED_NOTE = (
-    "Passages with the status REQUIRED FOR CMMC LEVEL 2 are from a document that opens with "
-    "NIST's withdrawal notice for SP 800-171 Rev. 2. 32 CFR 170 still assesses CMMC Level 2 "
-    "against that edition, so treat them as current for Level 2."
+    "Passages whose status starts with REQUIRED FOR are from an older edition that is still "
+    "required for what the question is about. Treat them as current for that."
 )
 
 # The start of a tag that marks retrieved text, or of a control token such as
@@ -92,6 +104,10 @@ class LayeredContext(BaseModel):
             return ""
         text = "\n\n".join(parts)
         return f"<retrieved_passages>\n\n{text}\n\n</retrieved_passages>"
+
+    def passage_texts(self) -> list[str]:
+        """What the model is given of each of ``passages``, with its tag."""
+        return (self.layer_2 + self.layer_3).split(_PASSAGE_END)[:-1]
 
 
 async def get_context(
@@ -158,7 +174,7 @@ async def get_context(
     # ----------------------------------------------------------
     graph_text = ""
     if max_layer >= 1 and graph_engine is not None:
-        graph_text = _quoted(_build_graph_context(query, graph_engine, expert_filter))
+        graph_text = quoted(_build_graph_context(query, graph_engine, expert_filter))
         if max_layer >= 2 and search_fn is not None:
             graph_text = truncate_to_budget(graph_text, int(max_tokens * _GRAPH_SHARE))
         if graph_text:
@@ -313,12 +329,28 @@ def _get_expert_rankings(
         return []
 
 
+def _status(chunk: dict) -> str:
+    """What the model is told about a passage that is not simply current, or an empty string."""
+    if not outdated(chunk):
+        required = chunk.get("required_for")
+        return f"REQUIRED FOR {attribute(required).upper()}" if required else ""
+    if chunk.get("replaced_by"):
+        return f"OUTDATED, REPLACED BY {attribute(chunk['replaced_by'])}"
+    if chunk.get("reason", "withdrawn") == "withdrawn":
+        return "WITHDRAWN DOCUMENT"
+    return "OUTDATED DOCUMENT"
+
+
 def _explain_statuses(ctx: LayeredContext, chunks: list[dict]) -> int:
     """Tell the model what the statuses of *chunks* mean, once each; the tokens that took."""
     before = estimate_tokens(ctx.layer_0)
+    statuses = {_status(chunk) for chunk in chunks}
+    level_2 = f"REQUIRED FOR {LEVEL_2.upper()}"
     for note, needed in (
-        (_WITHDRAWN_NOTE, any(outdated(chunk) for chunk in chunks)),
-        (_REQUIRED_NOTE, any(chunk.get("required_for") for chunk in chunks)),
+        (_WITHDRAWN_NOTE, "WITHDRAWN DOCUMENT" in statuses),
+        (_OUTDATED_NOTE, any(status.startswith("OUTDATED") for status in statuses)),
+        (_LEVEL_2_NOTE, level_2 in statuses),
+        (_REQUIRED_NOTE, any(status.startswith("REQUIRED") for status in statuses - {level_2})),
     ):
         if needed and note not in ctx.layer_0:
             ctx.layer_0 += f"\n\n{note}"
@@ -330,13 +362,13 @@ def _defused(text: str) -> str:
     return _MARKER.sub("&lt;", text.replace("\x00", ""))
 
 
-def _quoted(text: str) -> str:
+def quoted(text: str) -> str:
     """*text* defused and with every line marked, whichever character ends it."""
     lines = _defused(text).splitlines()
     return "\n".join(f"> {line}" if line.strip() else line for line in lines)
 
 
-def _attribute(value: str) -> str:
+def attribute(value: str) -> str:
     return _defused(" ".join(str(value).split())).replace('"', "'")
 
 
@@ -344,14 +376,12 @@ def _format_chunks(chunks: list[dict]) -> list[str]:
     """Format search result chunks as tagged text blocks."""
     formatted: list[str] = []
     for chunk in chunks:
-        tag = f'<passage source="{_attribute(chunk.get("expert") or "unknown")}"'
+        tag = f'<passage source="{attribute(chunk.get("expert") or "unknown")}"'
         if chunk.get("title"):
-            tag += f' title="{_attribute(chunk["title"])}"'
-        if outdated(chunk):
-            tag += ' status="WITHDRAWN DOCUMENT"'
-        elif chunk.get("required_for"):
-            tag += f' status="REQUIRED FOR {_attribute(chunk["required_for"]).upper()}"'
-        formatted.append(f"{tag}>\n{_quoted(chunk.get('text', ''))}\n{_PASSAGE_END}")
+            tag += f' title="{attribute(chunk["title"])}"'
+        if _status(chunk):
+            tag += f' status="{_status(chunk)}"'
+        formatted.append(f"{tag}>\n{quoted(chunk.get('text', ''))}\n{_PASSAGE_END}")
 
     return formatted
 
@@ -370,8 +400,8 @@ def _fit(chunks: list[dict], blocks: list[str], budget: int) -> tuple[str, list[
             text = text[:start].rstrip()  # drop a tag whose passage did not fit
             break
         used.append({key: chunk.get(key) for key in _PASSAGE_KEYS})
-        if chunk.get("required_for"):
-            used[-1]["required_for"] = chunk["required_for"]
+        used[-1].update({key: chunk[key] for key in ("reason", "replaced_by", "required_for")
+                         if chunk.get(key)})
         start += len(block) + 2
     if used and not text.endswith(_PASSAGE_END):
         text += f"\n{_PASSAGE_END}"

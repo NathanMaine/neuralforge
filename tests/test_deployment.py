@@ -150,6 +150,25 @@ def test_every_documented_app_setting_reaches_the_container():
     assert {name: environment.get(name) for name in wanted} == wanted
 
 
+def test_every_clean_up_setting_is_documented_and_reaches_the_container():
+    names = set(re.findall(r'"(CLEANUP_[A-Z_]+)"', (_ROOT / "forge" / "config.py").read_text()))
+    documented = set(re.findall(r"^# (CLEANUP_[A-Z_]+)=", (_ROOT / ".env.example").read_text(), re.M))
+    environment = _compose()["services"]["neuralforge"]["environment"]
+
+    assert len(names) == 6 and documented == names
+    for name in names:
+        assert re.fullmatch(rf"\$\{{{name}:-[^}}]*\}}", environment[name])
+
+
+def test_the_clean_up_defaults_are_the_same_in_compose_and_in_the_app():
+    environment = _compose()["services"]["neuralforge"]["environment"]
+    default = {name: value.partition(":-")[2][:-1]
+               for name, value in environment.items() if name.startswith("CLEANUP_")}
+
+    assert default == {"CLEANUP_DAY": "sun", "CLEANUP_AUTO": "", "CLEANUP_WAIT_DAYS": "30",
+                       "CLEANUP_QUESTIONS": "", "CLEANUP_TRUSTED": "", "CLEANUP_MODEL_CHECKS": "200"}
+
+
 def test_compose_passes_the_pdf_limits_to_the_app():
     environment = _compose()["services"]["neuralforge"]["environment"]
 

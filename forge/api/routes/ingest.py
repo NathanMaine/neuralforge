@@ -12,15 +12,15 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
 from forge import config
+from forge.cleanup import library, loading, record
+from forge.cleanup.record import RecordUnavailable
 from forge.core import qdrant_client
 from forge.core.errors import BackendUnavailable
 from forge.ingest.blog_scraper import SourcesUnreadable, add_source, load_sources, scrape_blog
 from forge.ingest.chunker import chunk_document, chunk_text
 from forge.ingest.conversation_miner import mine_conversation
 from forge.ingest.document_loader import (
-    LOADERS, DocumentTooLarge, ReaderUnavailable, UnsupportedDocument, is_withdrawn, load_document,
-    still_required_for,
-    too_large,
+    LOADERS, DocumentTooLarge, ReaderUnavailable, UnsupportedDocument, load_document, too_large,
 )
 from forge.ingest.pii_scrubber import scrub_pii
 from forge.ingest.upserter import (
@@ -129,15 +129,20 @@ async def upload_document(
     title: str = Form("", max_length=MAX_NAME_CHARS),
     withdrawn: Optional[bool] = Form(None),
     replace: bool = Form(False),
+    restore: bool = Form(False),
 ):
     """Upload and ingest a document (PDF, DOCX, TXT, HTML, CSV, MD).
 
     A document carrying NIST's withdrawal notice is marked withdrawn, so search
-    and chat prefer current ones. ``withdrawn`` overrides that either way.
+    and chat prefer current ones. ``withdrawn`` overrides that either way. What was
+    decided earlier about the same text stays, and ``note`` in the reply says so.
 
     With ``replace``, passages of an earlier version (same file name and
     ``creator``) are removed once every new one is stored. Without it they stay,
     and ``older_passages`` counts them: two different files can share a name.
+
+    A text that was removed as outdated is refused, unless ``restore`` is set. That brings a
+    hidden one back too.
     """
     # Validate extension
     ext = os.path.splitext(file.filename or "")[1].lower()
@@ -179,9 +184,6 @@ async def upload_document(
         if not doc_text.strip():
             raise HTTPException(status_code=400, detail="Document contains no extractable text")
 
-        if withdrawn is None:
-            withdrawn = is_withdrawn(doc_text)
-
         # PII scrub
         scrubbed_text, pii_counts = await asyncio.to_thread(scrub_pii, doc_text)
 
@@ -202,16 +204,26 @@ async def upload_document(
                 f"Nothing was stored: part of the file name looks like personal data, so it "
                 f"is kept as {source!r}, a name other files can share. Rename the file to use replace."
             ))
+        missing: set[str] = set()
         older: Optional[set[str]] = None
         async with changing(creator, source):
             try:
-                _, older = await compare_stored(chunks, creator, source, "document")
+                missing, older = await compare_stored(chunks, creator, source, "document")
             except BackendUnavailable:
                 if replace:
                     raise HTTPException(status_code=503, detail=(
                         "Nothing was stored: the earlier version could not be looked up. "
                         "Check that Qdrant is reachable; retrying is safe."
                     ))
+            try:
+                decision, note, decided = await asyncio.to_thread(
+                    loading.for_upload, creator, source, doc_title, chunks, missing,
+                    withdrawn=withdrawn, restore=restore)
+                marks = await asyncio.to_thread(library.marks_for, decision)
+            except loading.Removed as exc:
+                raise HTTPException(status_code=409, detail=str(exc))
+            except (BackendUnavailable, RecordUnavailable) as exc:
+                raise HTTPException(status_code=503, detail=f"Nothing was stored. {exc}")
             ingested = await ingest_chunks(
                 chunks=chunks,
                 creator=creator,
@@ -219,10 +231,17 @@ async def upload_document(
                 source=source,
                 source_type="document",
                 label=scrub_pii(label)[0].replace("_", " "),
-                withdrawn=withdrawn,
-                required_for=still_required_for(doc_text),
+                marks=marks,
             )
             _require_stored(len(chunks), ingested)
+            if decided:
+                try:
+                    await asyncio.to_thread(record.put, decision)
+                except RecordUnavailable as exc:
+                    raise HTTPException(status_code=503, detail=(
+                        f"The document was stored, but not what you said about it. {exc} "
+                        f"Upload it again in the same way to finish."
+                    ))
 
             replaced = 0
             if replace and older and ingested == len(chunks):
@@ -234,6 +253,17 @@ async def upload_document(
                         "removed. Upload it again with replace to finish."
                     ))
                 replaced, older = len(older), set()
+            # What an earlier upload stored, and this one did not, can have other marks. Asked every
+            # time, because the last upload of this text may have failed here.
+            partly_kept = ingested < len(chunks) and older is not None and len(missing) < len(chunks)
+            if partly_kept or older or (marks or decided) and older is None:  # it could not be looked up
+                try:
+                    await asyncio.to_thread(library.mark_the_rest, creator, source, marks)
+                except BackendUnavailable:
+                    raise HTTPException(status_code=503, detail=(
+                        "The document was stored, but passages from an earlier upload could not "
+                        "be marked like it. Upload it again to finish."
+                    ))
 
         from forge.api.routes.events import publish_event
         publish_event("ingest_complete", {
@@ -248,7 +278,9 @@ async def upload_document(
             "title": doc_title,
             "creator": creator,
             "source": source,
-            "withdrawn": withdrawn,
+            "state": decision.state,
+            "withdrawn": decision.state != "current",
+            "note": note,
             "chunks": len(chunks),
             "ingested": ingested,
             "failed": len(chunks) - ingested,
@@ -298,7 +330,10 @@ async def trigger_blog_scrape(req: BlogScrapeRequest):
         "creator": req.creator,
         "strategy": req.strategy,
     }
-    result = await scrape_blog(source, max_articles=req.max_articles)
+    try:
+        result = await scrape_blog(source, max_articles=req.max_articles)
+    except RecordUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
     _require_blog_stored(result, req.url)
 
     from forge.api.routes.events import publish_event

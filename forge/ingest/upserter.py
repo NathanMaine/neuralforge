@@ -10,6 +10,7 @@ import uuid
 from typing import Optional
 from weakref import WeakValueDictionary
 
+from forge.cleanup.record import fingerprint
 from forge.core import embeddings, qdrant_client
 from forge.core.sync import DataSync
 from forge.core.utils import now_iso
@@ -27,12 +28,12 @@ _changing: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDiction
 
 
 def changing(creator: str, source: str) -> asyncio.Lock:
-    """Hold this around comparing, storing and deleting one document's passages.
+    """Hold this around comparing, storing, marking and deleting one document's passages.
 
     Without it an upload can delete what another one has just stored, because
     going back to an earlier text uses the same ids again.
     """
-    return _changing.setdefault((creator, source), asyncio.Lock())
+    return _changing.setdefault(stored_name(creator, source), asyncio.Lock())
 
 
 def _encodable(value: str) -> str:
@@ -40,10 +41,24 @@ def _encodable(value: str) -> str:
     return value.encode("utf-8", errors="replace").decode("utf-8")
 
 
-def _point_ids(chunks: list[str], creator: str, source: str) -> list[str]:
-    """Derived from content, so a retry or re-upload overwrites, not duplicates."""
+def stored_name(creator: str, source: str) -> tuple[str, str]:
+    """*creator* and *source* as they are stored, which together name a document."""
+    return _encodable(creator[:MAX_NAME_CHARS]), _encodable(source[:MAX_SOURCE_CHARS])
+
+
+def with_label(chunks: list[str], label: str) -> list[str]:
+    """What is embedded for *chunks*: each after the name of its document, if that has one."""
+    label = _encodable(" ".join(label.split())[:MAX_LABEL_CHARS])
+    return [f"{label}\n{chunk}" for chunk in chunks] if label else chunks
+
+
+def point_ids(chunks: list[str], creator: str, source: str) -> list[str]:
+    """Derived from content, so a retry or re-upload overwrites, not duplicates.
+
+    *creator* and *source* as :func:`stored_name` gives them.
+    """
     return [
-        str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([creator, source, i, text])))
+        str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([creator, source, i, _encodable(text)])))
         for i, text in enumerate(chunks)
     ]
 
@@ -61,9 +76,8 @@ async def compare_stored(
     BackendUnavailable
         If Qdrant cannot be reached.
     """
-    creator = _encodable(creator[:MAX_NAME_CHARS])
-    source = _encodable(source[:MAX_SOURCE_CHARS])
-    ids = set(_point_ids([_encodable(chunk) for chunk in chunks], creator, source))
+    creator, source = stored_name(creator, source)
+    ids = set(point_ids(chunks, creator, source))
     stored = await asyncio.to_thread(qdrant_client.stored_ids, creator, source, source_type)
     return ids - stored, stored - ids
 
@@ -75,8 +89,7 @@ async def ingest_chunks(
     source: str,
     source_type: str = "document",
     label: str = "",
-    withdrawn: bool = False,
-    required_for: Optional[str] = None,
+    marks: Optional[dict] = None,
 ) -> int:
     """Batch embed chunks via Triton and upsert to Qdrant.
 
@@ -96,12 +109,9 @@ async def ingest_chunks(
         Name of the document, embedded ahead of each chunk so that a question
         naming the document can find a passage from the middle of it. It is
         not stored: stored text and point ids are the same with or without it.
-    withdrawn:
-        The publisher has withdrawn the document. Search and chat prefer
-        other passages. Point ids are the same either way.
-    required_for:
-        What still requires the withdrawn document. It counts as current in
-        questions about that.
+    marks:
+        What the passages carry if the document no longer applies, see
+        ``forge.cleanup.library.marks_for``. Point ids are the same either way.
 
     Returns
     -------
@@ -112,19 +122,16 @@ async def ingest_chunks(
         return 0
     chunks = [_encodable(chunk) for chunk in chunks]
     title = _encodable(title[:MAX_NAME_CHARS])
-    creator = _encodable(creator[:MAX_NAME_CHARS])
-    source = _encodable(source[:MAX_SOURCE_CHARS])
+    creator, source = stored_name(creator, source)
 
     # Batch embed all chunks
-    label = _encodable(" ".join(label.split())[:MAX_LABEL_CHARS])
-    vecs = await embeddings.get_embeddings_batch(
-        [f"{label}\n{chunk}" for chunk in chunks] if label else chunks
-    )
+    vecs = await embeddings.get_embeddings_batch(with_label(chunks, label))
 
     # Build points, skipping any with failed embeddings
     points: list[dict] = []
     timestamp = now_iso()
-    ids = _point_ids(chunks, creator, source)
+    whole = fingerprint(chunks)  # also when some passages cannot be stored
+    ids = point_ids(chunks, creator, source)
 
     for i, (text, vec) in enumerate(zip(chunks, vecs)):
         if vec is None:
@@ -141,8 +148,8 @@ async def ingest_chunks(
                 "source_type": source_type,
                 "chunk_index": i,
                 "ingested_at": timestamp,
-                **({"withdrawn": True} if withdrawn else {}),
-                **({"required_for": required_for} if withdrawn and required_for else {}),
+                "fingerprint": whole,
+                **(marks or {}),
             },
         })
 

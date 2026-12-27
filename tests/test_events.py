@@ -31,9 +31,9 @@ def client():
 class TestPublishEvent:
     def test_publish_event_adds_to_queue(self):
         from forge.api.routes.events import publish_event, _event_queue
-        initial_len = len(_event_queue)
+        _event_queue.clear()  # the other tests can have filled it, and then it does not grow
         publish_event("test_event", {"key": "value"})
-        assert len(_event_queue) == initial_len + 1
+        assert len(_event_queue) == 1
         last = list(_event_queue)[-1]
         assert last["type"] == "test_event"
         assert last["data"] == {"key": "value"}

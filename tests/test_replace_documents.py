@@ -38,13 +38,13 @@ class _Store:
                 self.points.pop(point_id, None)
             return self._answer(200, {})
         assert operation == "scroll"
-        wanted = {m["key"]: m["match"]["value"] for m in json["filter"]["must"]}
+        wanted = {m["key"]: m["match"].get("any") or [m["match"]["value"]] for m in json["filter"]["must"]}
         ids = sorted(i for i, p in self.points.items()
-                     if all(p.get(k) == v for k, v in wanted.items()))
+                     if all(p.get(k) in values for k, values in wanted.items()))
         start = ids.index(json["offset"]) if "offset" in json else 0
         page, rest = ids[start:start + json["limit"]], ids[start + json["limit"]:]
-        return self._answer(200, {"points": [{"id": i} for i in page],
-                                  "next_page_offset": rest[0] if rest else None})
+        found = [{"id": i, "payload": self.points[i]} if json.get("with_payload") else {"id": i} for i in page]
+        return self._answer(200, {"points": found, "next_page_offset": rest[0] if rest else None})
 
     def texts(self, source=None):
         return sorted(p["text"] for p in self.points.values()
@@ -190,7 +190,7 @@ class TestUploadingAChangedDocument:
         async def upload(text):
             return await upload_document(
                 file=UploadFile(io.BytesIO(text.encode()), filename="policy.txt"),
-                creator="HR", title="", withdrawn=None, replace=True)
+                creator="HR", title="", withdrawn=None, replace=True, restore=False)
 
         await upload(OLD)
         delete, held = store.post, threading.Event()

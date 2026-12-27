@@ -71,6 +71,12 @@ curl -X POST http://localhost:8090/api/ingest/documents \
 
 The earlier version is whatever document is stored under the same file name and `creator`, so do not use `replace` for two different files that share a name. It is refused for a file name that gets masked, such as one with a 10-digit number: rename the file. Old passages are removed only after every new one is stored.
 
+### An outdated document
+
+Upload it with `withdrawn=true`, or mark it later: on the dashboard under **Data clean-up**, or with `PATCH /api/documents`. It then gives way to current documents in search and chat. The [data clean-up](../README.md#data-clean-up) also looks for outdated documents by itself, once a week.
+
+What was decided about a document holds when the same text is uploaded again, and `note` in the response says so. A text that the clean-up removed is refused with `409`, so that a script that uploads a whole folder does not bring it back. Add `restore=true` if you want it back. That also brings back a text that is still stored but hidden.
+
 ### Removing a document
 
 ```bash
@@ -79,7 +85,7 @@ curl -X DELETE -G http://localhost:8090/api/ingest/documents \
   --data-urlencode "source=policy.pdf"
 ```
 
-`source` is the file name, or the address of a scraped article, as search results show it. This cannot be undone. A scraped article comes back on a later run while its source is configured.
+`source` is the file name, or the address of a scraped article, as search results show it. No backup is kept, so this cannot be undone. A scraped article comes back on a later run while its source is configured. For a document that is merely outdated, use the [data clean-up](../README.md#data-clean-up): it hides the document first and keeps a backup when it removes it.
 
 ## Conversations
 
@@ -97,6 +103,8 @@ Ingestion is synchronous. The response counts what was stored and what failed.
 
 - `200` with `failed` above zero: part of the content was stored.
 - `400`: nothing usable in the file, or a URL the server will not fetch.
+- `409`: this text was removed by the data clean-up. Nothing was stored.
+- `503`: a service or the record of clean-up decisions cannot be used. The reply says which, and whether the text was stored. Upload it again in the same way.
 - `502`: there was content and none of it was stored. Check Triton and Qdrant, then retry.
 
 Retrying is safe: point IDs come from the content, so a repeat overwrites instead of duplicating.

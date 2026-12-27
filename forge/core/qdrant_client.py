@@ -4,17 +4,21 @@ Provides synchronous helpers around the Qdrant HTTP API using httpx.
 All calls are wrapped in try/except with logging and graceful fallbacks.
 """
 import logging
-import re
-from collections.abc import Collection
+from collections.abc import Collection, Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Optional
 
 import httpx
 
+from forge.cleanup import record
 from forge.config import LEVEL_2, QDRANT_URL, QDRANT_COLLECTION
 from forge.core.errors import BackendUnavailable
 from forge.core.part_numbers import (
     Definition, definition, may_define, named_numbers, section_end, spellings,
 )
+from forge.core.requirements import asked_about
+from forge.core.utils import moment
 
 logger = logging.getLogger(__name__)
 
@@ -32,16 +36,12 @@ _HEADINGS_EACH = 10       # and no more than this of one document, or it could u
 _DEFINING_DOCUMENTS = 3   # documents that number their parts alike are each given a place
 _READ_ON = 2              # passages after the first; that holds 95% of the SP 800-53 controls
 
-# "CMMC Level 2", "levels 1 and 2", "level two", "L2" and "AC.L2-3.1.1". Not "Level 20", nor
-# the levels of FIPS 140 ("security level 2", "FIPS 140-2 Level 2"), SP 800-63 (assurance)
-# and the cloud guide (impact).
-_ABOUT_LEVEL_2 = re.compile(
-    r"(?<!140-[23] )(?<!assurance )(?<!impact )\b(?:"
-    r"(?<!\bsecurity )(?:(?:levels?|lvl)[\s:-]*"
-    r"(?:(?:1|one|i)\s*(?:and|or|to|through|vs\.?|versus|[&/\u2013-])\s*)?(?:2|two|ii)"
-    r"|levels 1, ?2)|L-?2)\b",
-    re.IGNORECASE,
-)
+_WITHDRAWN = {"key": "withdrawn", "match": {"value": True}}
+_HIDDEN = {"key": "hidden", "match": {"value": True}}
+
+# The documents that the current task searches without, as conditions, and those that it finds,
+# each a creator and a source. See leaving_out.
+_trial: ContextVar[Optional[tuple[tuple[dict, ...], set[tuple[str, str]]]]] = ContextVar("trial", default=None)
 
 
 def _url(path: str) -> str:
@@ -165,7 +165,7 @@ def count_chunks_for_expert(creator: str) -> int:
 
 
 def sample_points(expert: str, limit: int) -> list[dict]:
-    """Return up to *limit* of *expert*'s passages as ``{text, vector}``.
+    """Return up to *limit* of *expert*'s current passages as ``{text, vector}``.
 
     Raises
     ------
@@ -176,7 +176,8 @@ def sample_points(expert: str, limit: int) -> list[dict]:
         "limit": limit,
         "with_payload": ["text"],
         "with_vector": True,
-        "filter": {"must": [{"key": "creator", "match": {"value": expert}}]},
+        "filter": {"must": [{"key": "creator", "match": {"value": expert}}],
+                   "must_not": [_HIDDEN, _WITHDRAWN]},
     }
     try:
         resp = _post(f"/collections/{QDRANT_COLLECTION}/points/scroll", json=payload)
@@ -194,6 +195,32 @@ def sample_points(expert: str, limit: int) -> list[dict]:
     ]
 
 
+def _scroll(must: list[dict], **shown) -> list[dict]:
+    """Every point that meets the conditions *must*, read a thousand at a time."""
+    payload: dict = {
+        "limit": 1000,
+        "with_payload": False,
+        "with_vector": False,
+        **shown,
+        "filter": {"must": must},
+    }
+    points: list[dict] = []
+    try:
+        while True:
+            resp = _post(f"/collections/{QDRANT_COLLECTION}/points/scroll", json=payload)
+            if resp.status_code == 404:
+                return []  # nothing ingested yet
+            resp.raise_for_status()
+            page = resp.json()["result"]
+            points += page["points"]
+            if page.get("next_page_offset") is None:
+                return points
+            payload["offset"] = page["next_page_offset"]
+    except Exception as exc:
+        logger.warning("Failed to look up stored passages: %s", type(exc).__name__)
+        raise BackendUnavailable("vector database") from exc
+
+
 def stored_ids(creator: str, source: str, source_type: Optional[str] = None) -> set[str]:
     """Return the id of every passage stored under *creator* and *source*.
 
@@ -207,28 +234,51 @@ def stored_ids(creator: str, source: str, source_type: Optional[str] = None) -> 
     wanted = {"creator": creator, "source": source}
     if source_type:
         wanted["source_type"] = source_type
-    payload: dict = {
-        "limit": 1000,
-        "with_payload": False,
-        "with_vector": False,
-        "filter": {"must": [
-            {"key": key, "match": {"value": value}} for key, value in wanted.items()
-        ]},
-    }
-    ids: set[str] = set()
+    points = _scroll([{"key": key, "match": {"value": value}} for key, value in wanted.items()])
+    return {str(point["id"]) for point in points}
+
+
+def read_passages(
+    source_types: Collection[str],
+    creator: Optional[str] = None,
+    source: Optional[str] = None,
+    vectors: bool = False,
+) -> list[dict]:
+    """The passages that came in as one of *source_types*, with ``id`` and ``payload``.
+
+    All of them, or those of one document with *creator* and *source*. Hidden ones too.
+    With *vectors*, each also has its ``vector``.
+
+    Raises
+    ------
+    BackendUnavailable
+        If Qdrant cannot be reached.
+    """
+    must: list[dict] = [{"key": "source_type", "match": {"any": sorted(source_types)}}]
+    must += [{"key": key, "match": {"value": value}}
+             for key, value in (("creator", creator), ("source", source)) if value is not None]
+    return _scroll(must, with_payload=True, with_vector=vectors)
+
+
+def update_passages(operations: list[dict]) -> None:
+    """Change fields of stored passages; their ids, texts and vectors stay as they are.
+
+    *operations* are Qdrant's own, ``set_payload`` and ``delete_payload``, in order.
+
+    Raises
+    ------
+    BackendUnavailable
+        If Qdrant cannot be reached.  Some may already be changed; asking again is safe.
+    """
     try:
-        while True:
-            resp = _post(f"/collections/{QDRANT_COLLECTION}/points/scroll", json=payload)
-            if resp.status_code == 404:
-                return set()  # nothing ingested yet
-            resp.raise_for_status()
-            page = resp.json()["result"]
-            ids.update(str(point["id"]) for point in page["points"])
-            if page.get("next_page_offset") is None:
-                return ids
-            payload["offset"] = page["next_page_offset"]
+        resp = _post(
+            f"/collections/{QDRANT_COLLECTION}/points/batch",
+            json={"operations": operations},
+            params={"wait": "true"},
+        )
+        resp.raise_for_status()
     except Exception as exc:
-        logger.warning("Failed to look up stored passages: %s", type(exc).__name__)
+        logger.warning("Failed to change passages: %s", type(exc).__name__)
         raise BackendUnavailable("vector database") from exc
 
 
@@ -307,6 +357,23 @@ def get_all_expert_names(strict: bool = False) -> list[str]:
     return []
 
 
+@contextmanager
+def leaving_out(documents: Iterable[tuple[str, str]]) -> Iterator[set[tuple[str, str]]]:
+    """Search as if *documents*, each a creator and a source, were not stored. Gives those that search finds.
+
+    Only for what runs inside, and what that waits for. Nobody else's search changes.
+    """
+    found: set[tuple[str, str]] = set()
+    token = _trial.set((tuple(
+        {"must": [{"key": "creator", "match": {"value": creator}},
+                  {"key": "source", "match": {"value": source}}]}
+        for creator, source in documents), found))
+    try:
+        yield found
+    finally:
+        _trial.reset(token)
+
+
 def search_vectors(
     vector: list[float],
     limit: int = 10,
@@ -314,7 +381,7 @@ def search_vectors(
     current_only: bool = False,
     where: Optional[dict] = None,
 ) -> list[dict]:
-    """Search the collection by vector similarity.
+    """Search the collection by vector similarity. Hidden passages are never found.
 
     Parameters
     ----------
@@ -335,8 +402,9 @@ def search_vectors(
     -------
     list[dict]
         Each dict has keys: ``score``, ``expert``, ``title``, ``text``,
-        ``source``, ``chunk_index``, ``withdrawn``, and ``required_for`` where a
-        rule still requires a withdrawn edition.  Empty list when nothing matches.
+        ``source``, ``chunk_index``, ``withdrawn``, and where they apply
+        ``reason``, ``replaced_by`` and ``required_for``, what still requires an
+        outdated edition.  Empty list when nothing matches.
 
     Raises
     ------
@@ -350,17 +418,15 @@ def search_vectors(
         "with_vector": False,
     }
 
-    qdrant_filter: dict = {}
     must = [{"key": "creator", "match": {"value": expert}}] if expert else []
     if where:
         must.append(where)
         payload["params"] = {"exact": True}
+    left_out, looked_at = _trial.get() or ((), set())
+    payload["filter"] = {
+        "must_not": [_HIDDEN, *([_WITHDRAWN] if current_only else []), *left_out]}
     if must:
-        qdrant_filter["must"] = must
-    if current_only:
-        qdrant_filter["must_not"] = [{"key": "withdrawn", "match": {"value": True}}]
-    if qdrant_filter:
-        payload["filter"] = qdrant_filter
+        payload["filter"]["must"] = must
 
     try:
         resp = _post(
@@ -380,9 +446,10 @@ def search_vectors(
                 "source": p.get("source", ""),
                 "chunk_index": p.get("chunk_index", 0),
                 "withdrawn": p.get("withdrawn", False),
-                **({"required_for": p["required_for"]} if p.get("required_for") else {}),
+                **{key: p[key] for key in ("reason", "replaced_by", "required_for") if p.get(key)},
                 **({"ingested_at": p["ingested_at"]} if where and p.get("ingested_at") else {}),
             })
+        looked_at.update((hit["expert"], hit["source"]) for hit in results)
         return results
     except httpx.TimeoutException as exc:
         logger.warning("Timeout during vector search")
@@ -421,17 +488,17 @@ def _document(hit: dict) -> tuple:
 
 
 def _defining_passages(
-    vector: list[float], question: str, expert: Optional[str], level_2: bool
+    vector: list[float], question: str, expert: Optional[str], asked: set[str]
 ) -> list[dict]:
     """The passages that define the numbers *question* names, with the text that follows each.
 
     For each number, a few documents that define it: current ones first, then those that
-    spell it as the question does, then those that give it as a CMMC practice or that Level 2
-    requires, then the closest. The numbers take turns.
+    spell it as the question does, then those that give it as a CMMC practice or that one of
+    *asked* still requires, then the closest. The numbers take turns.
     """
     def rank(pair: tuple[Definition, dict]) -> tuple:
         found, hit = pair
-        required = level_2 and bool(hit.get("required_for"))
+        required = hit.get("required_for") in asked
         old = bool(hit["withdrawn"]) and not required
         return old, not found.as_written, not (found.practice or required), -hit["score"]
 
@@ -458,7 +525,7 @@ def _defining_passages(
         # Uploaded again without `replace`, a document's earlier text stays: the newest counts.
         # The title is no part of its name: it can come from inside the file, and change.
         newest = {(document[0], document[2]): pairs for document, pairs in sorted(
-            defining.items(), key=lambda item: item[0][3] or "")}
+            defining.items(), key=lambda item: moment(item[0][3]))}
         # The first page of a section states what it is about, and later ones can repeat the
         # number. A line in a summary, much shorter than the section, is not its first page.
         chosen = sorted((
@@ -470,7 +537,7 @@ def _defining_passages(
             once.setdefault((pair[1]["source"], pair[1]["text"]), pair)
         chosen = list(once.values())
         used, rest = chosen[:_DEFINING_DOCUMENTS], chosen[_DEFINING_DOCUMENTS:]
-        if not level_2 and all(found.as_written for found, _ in used):
+        if not asked and all(found.as_written for found, _ in used):
             # Another edition can be the current one: Rev. 3 writes 3.5.3 as 03.05.03.
             other = [pair for pair in rest if not pair[0].as_written and not rank(pair)[0]]
             used[-1:] = other[:1] or used[-1:]
@@ -504,21 +571,22 @@ def search_candidates(
     Those are the closest ones, plus the closest current ones if any of those are
     withdrawn: a long withdrawn document can fill every place, which would leave nothing
     current to prefer. A passage that defines a number *query* names carries ``named``,
-    its place among those. All are closest first. ``required_for`` is kept only if the
-    question is about what requires that edition.
+    its place among those. All are closest first. ``required_for`` is kept only if
+    *query* is about what requires that edition, which then counts as current.
     """
     def passage(hit: dict) -> tuple:  # as in its id: two creators can have the same file
         return hit["expert"], hit["source"], hit["chunk_index"], hit["text"]
 
-    level_2 = bool(_ABOUT_LEVEL_2.search(query))
     hits = search_vectors(vector, limit=limit, expert=expert)
+    required = {hit["required_for"] for hit in hits if hit.get("required_for")}
+    asked = asked_about(query, {LEVEL_2, *record.requirements(), *required})
     more: list[dict] = []
     if any(hit.get("withdrawn") for hit in hits):
         more = search_vectors(vector, limit=limit, expert=expert, current_only=True)
-        if level_2:
+        for requirement in sorted(asked):
             more += search_vectors(vector, limit=limit, expert=expert, where={
-                "key": "required_for", "match": {"value": LEVEL_2}})
-    named = _defining_passages(vector, query, expert, level_2)
+                "key": "required_for", "match": {"value": requirement}})
+    named = _defining_passages(vector, query, expert, asked)
 
     if named or more:
         once: dict[tuple, dict] = {}
@@ -529,7 +597,7 @@ def search_candidates(
         hits = sorted(once.values(), key=lambda hit: -hit["score"])
     for hit in hits:
         hit.pop("ingested_at", None)
-        if not level_2:
+        if hit.get("required_for") not in asked:
             hit.pop("required_for", None)
     return hits
 

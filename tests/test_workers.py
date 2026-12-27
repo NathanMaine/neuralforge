@@ -69,8 +69,19 @@ class TestScheduler:
 
         mock_instance.add_job.assert_called()
         mock_instance.start.assert_called_once()
-        # Should have added 2 jobs (discovery + scrape)
-        assert mock_instance.add_job.call_count == 2
+        # Should have added 3 jobs (discovery + scrape + clean-up)
+        assert mock_instance.add_job.call_count == 3
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("day, planned", [("wed", "Wed 03:00"), ("off", None)])
+    async def test_the_clean_up_runs_once_a_week(self, monkeypatch, day, planned):
+        from forge import config
+
+        monkeypatch.setattr(config, "CLEANUP_DAY", day)
+        start_scheduler()
+        job = get_scheduler().get_job("cleanup_worker")
+        stop_scheduler()  # while its event loop is there
+        assert (job and f"{job.next_run_time:%a %H:%M}") == planned
 
     @patch("forge.workers.scheduler.AsyncIOScheduler")
     def test_start_scheduler_already_running(self, MockScheduler):
@@ -274,3 +285,31 @@ class TestScrapeWorker:
         result = await run_scrape()
         assert result["errors"] == 1
         assert result["sources_processed"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Clean-up Worker
+# ---------------------------------------------------------------------------
+
+
+class TestCleanupWorker:
+    @pytest.mark.asyncio
+    async def test_it_starts_a_run_and_waits_for_it(self):
+        from forge.workers.cleanup_worker import run_cleanup
+
+        done = []
+
+        async def run():
+            done.append(True)
+        with patch("forge.cleanup.run.start", side_effect=lambda by: run()) as start:
+            await run_cleanup()
+        start.assert_called_once_with("schedule")
+        assert done
+
+    @pytest.mark.asyncio
+    async def test_it_leaves_a_run_alone_that_is_going_on(self):
+        from forge.cleanup.run import Busy
+        from forge.workers.cleanup_worker import run_cleanup
+
+        with patch("forge.cleanup.run.start", side_effect=Busy("already")):
+            await run_cleanup()  # says so in the log, and nothing else

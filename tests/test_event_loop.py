@@ -78,7 +78,8 @@ async def test_document_parsing_runs_off_the_loop():
     with patch("forge.api.routes.ingest.load_document", _recording(calls, loaded)), \
          patch("forge.api.routes.ingest.ingest_chunks", new_callable=AsyncMock, return_value=1):
         await upload_document(
-            file=UploadFile(io.BytesIO(b"x"), filename="a.pdf"), creator="c", title="", replace=False,
+            file=UploadFile(io.BytesIO(b"x"), filename="a.pdf"), creator="c", title="",
+            withdrawn=None, replace=False, restore=False,
         )
     assert calls == [False]
 

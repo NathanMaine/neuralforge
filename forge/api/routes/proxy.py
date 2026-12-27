@@ -24,7 +24,7 @@ from forge.core import nim_client
 from forge.core.errors import BackendUnavailable
 from forge.config import NIM_MODEL
 from forge.guardrails import actions
-from forge.layers.engine import AFTER_PASSAGES
+from forge.layers.engine import AFTER_PASSAGES, LayeredContext
 from forge.layers.ranker import prefer_current
 
 router = APIRouter(tags=["proxy"])
@@ -167,6 +167,41 @@ async def _disconnect(request: Request) -> None:
         pass
 
 
+async def chat_context(query: str) -> LayeredContext:
+    """The passages and rules that the model is given with *query*.
+
+    Raises
+    ------
+    BackendUnavailable
+        If the passages cannot be looked up.
+    """
+    from forge.api.main import get_graph_engine
+    from forge.core import embeddings, qdrant_client
+    from forge.layers.engine import get_context
+
+    async def _search_fn(q, limit=10, expert=None):
+        vec = await embeddings.get_embedding(q)
+        if vec is None:
+            raise BackendUnavailable("embedding service")
+        hits = await asyncio.to_thread(
+            qdrant_client.search_candidates, vec,
+            limit * config.SEARCH_CANDIDATE_MULTIPLIER, expert, q
+        )
+        # Retrieval filter: weak matches would only mislead the model.
+        close = [h for h in hits
+                 if "named" in h or h.get("score", 0.0) >= config.RETRIEVAL_MIN_SCORE]
+        # Ranked as the search page ranks, so chat finds what search finds.
+        return prefer_current(rank_by_keywords(close, q), limit)
+
+    return await get_context(
+        query=query,
+        max_tokens=config.CHAT_CONTEXT_TOKENS,
+        passages=config.CHAT_PASSAGES,
+        graph_engine=get_graph_engine(),
+        search_fn=_search_fn,
+    )
+
+
 async def _complete(
     messages: list[dict], stream: bool, options: dict[str, Any], bypass: bool
 ) -> Response:
@@ -230,33 +265,7 @@ async def _complete(
     passages: list[dict] = []
     retrieval_error = None
     try:
-        from forge.api.main import get_graph_engine
-        from forge.core import embeddings, qdrant_client
-        from forge.layers.engine import get_context
-
-        engine = get_graph_engine()
-
-        async def _search_fn(q, limit=10, expert=None):
-            vec = await embeddings.get_embedding(q)
-            if vec is None:
-                raise BackendUnavailable("embedding service")
-            hits = await asyncio.to_thread(
-                qdrant_client.search_candidates, vec,
-                limit * config.SEARCH_CANDIDATE_MULTIPLIER, expert, q
-            )
-            # Retrieval filter: weak matches would only mislead the model.
-            close = [h for h in hits
-                     if "named" in h or h.get("score", 0.0) >= config.RETRIEVAL_MIN_SCORE]
-            # Ranked as the search page ranks, so chat finds what search finds.
-            return prefer_current(rank_by_keywords(close, q), limit)
-
-        ctx = await get_context(
-            query=effective_query,
-            max_tokens=config.CHAT_CONTEXT_TOKENS,
-            passages=config.CHAT_PASSAGES,
-            graph_engine=engine,
-            search_fn=_search_fn,
-        )
+        ctx = await chat_context(effective_query)
         rules, evidence = ctx.layer_0, ctx.evidence()
         experts_referenced = ctx.experts_referenced
         passages = ctx.passages

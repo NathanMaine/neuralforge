@@ -281,3 +281,66 @@ class TestChatContextBudget:
             _reload_config()
         monkeypatch.delenv("CHAT_CONTEXT_TOKENS")
         _reload_config()
+
+
+class TestCleanUp:
+    @pytest.fixture(autouse=True)
+    def _put_back(self, monkeypatch):
+        names = ("CLEANUP_DAY", "CLEANUP_AUTO", "CLEANUP_WAIT_DAYS", "CLEANUP_TRUSTED",
+                 "CLEANUP_QUESTIONS", "CLEANUP_MODEL_CHECKS")
+        for name in names:
+            monkeypatch.delenv(name, raising=False)
+        yield
+        for name in names:
+            monkeypatch.delenv(name, raising=False)
+        _reload_config()
+
+    def test_by_default_nothing_runs_by_itself_and_nobody_is_trusted(self):
+        cfg = _reload_config()
+        assert (cfg.CLEANUP_AUTO, cfg.CLEANUP_TRUSTED, cfg.CLEANUP_MODEL_CHECKS) == (set(), set(), 200)
+
+    @pytest.mark.parametrize("value, steps", [
+        ("", set()), ("mark", {"mark"}), ("mark,hide", {"mark", "hide"}), (" hide , mark ", {"mark", "hide"})])
+    def test_marking_and_hiding_can_run_by_themselves(self, monkeypatch, value, steps):
+        assert _reload_config(monkeypatch, {"CLEANUP_AUTO": value}).CLEANUP_AUTO == steps
+
+    @pytest.mark.parametrize("value", ["mark,hide,remove", "remove"])
+    def test_removing_always_waits_for_a_person(self, monkeypatch, value):
+        with pytest.raises(RuntimeError, match="only removed after a person approves"):
+            _reload_config(monkeypatch, {"CLEANUP_AUTO": value})
+
+    @pytest.mark.parametrize("value", ["hide", "true", "Mark", "mark hide", "mark,delete"])
+    def test_any_other_step_stops_startup(self, monkeypatch, value):
+        with pytest.raises(RuntimeError, match="CLEANUP_AUTO must be"):
+            _reload_config(monkeypatch, {"CLEANUP_AUTO": value})
+
+    @pytest.mark.parametrize("value, publishers", [
+        ("NIST, Department of Defense", {"NIST", "Department of Defense"}), (" NIST , ", {"NIST"})])
+    def test_publishers_have_commas_between_them(self, monkeypatch, value, publishers):
+        assert _reload_config(monkeypatch, {"CLEANUP_TRUSTED": value}).CLEANUP_TRUSTED == publishers
+
+    def test_the_model_can_be_left_out(self, monkeypatch):
+        assert _reload_config(monkeypatch, {"CLEANUP_MODEL_CHECKS": "0"}).CLEANUP_MODEL_CHECKS == 0
+
+    def test_by_default_it_runs_on_sunday_and_waits_30_days(self):
+        cfg = _reload_config()
+        assert (cfg.CLEANUP_DAY, cfg.CLEANUP_WAIT_DAYS, cfg.CLEANUP_QUESTIONS) == ("sun", 30, [])
+
+    @pytest.mark.parametrize("value, day", [
+        ("", "sun"), (" OFF ", "off"), *((day, day) for day in ("mon", "tue", "wed", "thu", "fri", "sat", "sun"))])
+    def test_it_can_run_on_another_day_or_never(self, monkeypatch, value, day):
+        assert _reload_config(monkeypatch, {"CLEANUP_DAY": value}).CLEANUP_DAY == day
+
+    @pytest.mark.parametrize("value", ["sunday", "0", "mon,tue", "*"])
+    def test_any_other_day_stops_startup(self, monkeypatch, value):
+        with pytest.raises(RuntimeError, match="CLEANUP_DAY must be mon, tue, .* sun or off"):
+            _reload_config(monkeypatch, {"CLEANUP_DAY": value})
+
+    @pytest.mark.parametrize("value", ["0", "-1", "a month"])
+    def test_a_document_is_hidden_for_at_least_a_day(self, monkeypatch, value):
+        with pytest.raises(RuntimeError, match="CLEANUP_WAIT_DAYS must be a whole number of at least 1"):
+            _reload_config(monkeypatch, {"CLEANUP_WAIT_DAYS": value})
+
+    def test_question_sets_have_commas_between_them(self, monkeypatch):
+        cfg = _reload_config(monkeypatch, {"CLEANUP_QUESTIONS": "eval/b.jsonl, data/a.jsonl, f, e, d, c,"})
+        assert cfg.CLEANUP_QUESTIONS == ["c", "d", "data/a.jsonl", "e", "eval/b.jsonl", "f"]

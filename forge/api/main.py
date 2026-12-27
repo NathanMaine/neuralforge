@@ -4,6 +4,7 @@ Initializes graph store, graph engine, bootstraps knowledge, and starts
 the background scheduler on startup.  Cleans up on shutdown.
 """
 import asyncio
+import json
 import logging
 import os
 import re
@@ -11,14 +12,18 @@ from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from forge import __version__, config
 from forge.api.middleware.access import AccessMiddleware
 from forge.api.middleware.audit import AuditMiddleware, add_request_id
 from forge.core.utils import redact_url_secrets
-from forge.api.routes import dashboard, events, graph, ingest, proxy, search
+from forge.api.routes import cleanup, dashboard, events, graph, ingest, proxy, search
+from forge.cleanup import run as cleanup_run
+from forge.cleanup import trial
 from forge.graph.store import GraphStore
 from forge.graph.engine import GraphEngine
 from forge.graph.bootstrap import bootstrap_graph
@@ -130,6 +135,7 @@ async def lifespan(app: FastAPI):
     if config.PDF_MAX_MEMORY_MB < 512:
         raise RuntimeError(
             "PDF_MAX_MEMORY_MB must be at least 512: below that no PDF can be read.")
+    trial.load_questions()  # raises, naming the setting, the file and the line
     logger.info("NeuralForge starting up...")
 
     # 1. Init graph store + engine
@@ -163,6 +169,7 @@ async def lifespan(app: FastAPI):
     # --- Shutdown ---
     logger.info("NeuralForge shutting down...")
     stop_scheduler()
+    await cleanup_run.stop()  # the process ends right after this function
     if graph_store is not None:
         graph_store.save()
     logger.info("NeuralForge stopped")
@@ -174,6 +181,14 @@ app = FastAPI(
     description="GPU-accelerated expert knowledge graph with layered RAG",
     lifespan=lifespan,
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def _refuse(request: Request, exc: RequestValidationError) -> Response:
+    """FastAPI's usual reply. It repeats the bad value, which JSON may not be able to carry."""
+    detail = json.loads(json.dumps(jsonable_encoder(exc.errors())), parse_constant=str)
+    return Response(json.dumps({"detail": detail}), status_code=422, media_type="application/json")
+
 
 # --- Middleware ---
 # The last one added runs first, so refused requests are still audited.
@@ -191,6 +206,7 @@ app.include_router(search.router)
 app.include_router(events.router)
 app.include_router(graph.router)
 app.include_router(ingest.router)
+app.include_router(cleanup.router)
 app.include_router(proxy.router)
 app.include_router(mcp_router)
 

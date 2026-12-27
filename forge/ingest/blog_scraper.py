@@ -18,6 +18,8 @@ from urllib.parse import urljoin, urlparse
 import requests
 
 from forge import __version__
+from forge.cleanup import library, loading, record
+from forge.cleanup.record import RecordUnavailable
 from forge.config import DATA_DIR, SCRAPE_REQUEST_DELAY, SCRAPE_REQUEST_TIMEOUT
 from forge.core.errors import BackendUnavailable
 from forge.core.qdrant_client import delete_points
@@ -502,8 +504,9 @@ def _record_progress(creator: str, read: dict[str, float]) -> None:
 async def _store_article(url: str, article: dict, creator: str) -> tuple[str, int, int]:
     """Store one article in place of its earlier text.
 
-    Returns ``"stored"``, ``"skipped"`` (nothing new) or ``"failed"``, how many
-    passages were stored, and how many older ones were removed.
+    Returns ``"stored"``, ``"skipped"`` (nothing new, or in the library at another address),
+    ``"removed"`` (from the library, so left out) or ``"failed"``, how many passages were
+    stored, and how many older ones were removed.
     """
     scrubbed_text, pii_counts = scrub_pii(article["text"])
     if pii_counts:
@@ -518,22 +521,30 @@ async def _store_article(url: str, article: dict, creator: str) -> tuple[str, in
     try:
         # The other address may have changed since, so look whether it still has the text.
         same = _seen_hashes.get(key, url)
-        if same != url and not (await compare_stored(chunks, creator, same, "blog"))[0]:
-            logger.debug("Skipping duplicate article: %s", url)
-            return "skipped", 0, 0
+        twice = same != url and not (await compare_stored(chunks, creator, same, "blog"))[0]
 
         async with changing(creator, url):
             missing, older = await compare_stored(chunks, creator, url, "blog")
-            if missing:
+            decision, left_out = await asyncio.to_thread(
+                loading.for_article, creator, url, chunks, same if twice else None,
+                stored=bool(older) or len(missing) < len(chunks))
+            if left_out:
+                logger.debug("Leaving out %s", url)
+                return ("removed" if decision and decision.state == "removed" else "skipped"), 0, 0
+            if missing or older:  # all of it, so that it is one upload
+                marks = await asyncio.to_thread(library.marks_for, decision) if decision else {}
                 count = await ingest_chunks(
                     chunks=chunks,
                     creator=creator,
                     title=scrub_pii(article.get("title") or "")[0],
                     source=url,
                     source_type="blog",
+                    marks=marks,
                 )
                 if count < len(chunks):
                     logger.warning("Stored %d/%d chunks of %s", count, len(chunks), url)
+                    if count and marks:  # its earlier text can have been another matter
+                        await asyncio.to_thread(library.mark_the_rest, creator, url, marks)
                     return "failed", count, 0
             if older:  # an address is one article, so its old text goes
                 await asyncio.to_thread(delete_points, older)
@@ -541,7 +552,7 @@ async def _store_article(url: str, article: dict, creator: str) -> tuple[str, in
     except BackendUnavailable:
         return "failed", count, 0
     _seen_hashes[key] = url
-    return ("stored" if missing else "skipped"), count, len(older)
+    return ("stored" if count else "skipped"), count, len(older)
 
 
 async def scrape_blog(
@@ -564,11 +575,23 @@ async def scrape_blog(
     -------
     dict
         Summary with ``source``, ``discovered``, ``extracted``,
-        ``ingested``, ``skipped`` (already stored, or ``unfetched``),
-        ``unfetched`` (could not be fetched or extracted), ``failed``
-        (articles not fully stored; they come first on the next run) and
-        ``replaced`` (older passages of changed articles, removed) counts.
+        ``ingested``, ``skipped`` (already stored, ``unfetched`` or
+        ``removed``), ``unfetched`` (could not be fetched or extracted),
+        ``removed`` (left out because they were removed as outdated),
+        ``failed`` (articles not fully stored; they come first on the next
+        run) and ``replaced`` (older passages of changed articles, removed)
+        counts.
+
+    Raises
+    ------
+    RecordUnavailable
+        If the clean-up decisions cannot be read: a removed article could come back.
+        The message says what was stored before.
     """
+    try:
+        decisions = await asyncio.to_thread(record.load)
+    except RecordUnavailable as exc:
+        raise RecordUnavailable(f"Nothing was stored. {exc}") from exc
     base_url = source["url"]
     creator = source["creator"]
     strategy = source.get("strategy", "auto")
@@ -583,14 +606,18 @@ async def scrape_blog(
     skipped = 0
     failed = 0
     unfetched = 0
+    left_out = 0
     replaced = 0
 
     before = (await asyncio.to_thread(_load_progress)).get(creator, {})
     article_urls.sort(key=lambda url: before.get(url, 0.0))  # keeps the order of ties
     read: dict[str, float] = {}
+    # An article that was decided about comes first: its decision only moves to another address
+    # that shows it if the library has nothing at its own.
+    decided = {d.source for d in decisions.values() if d.of_the_article}
 
     try:
-        for url in article_urls[:max_articles]:
+        for url in sorted(article_urls[:max_articles], key=lambda url: url not in decided):
             # Polite delay
             await asyncio.sleep(SCRAPE_REQUEST_DELAY)
 
@@ -605,11 +632,15 @@ async def scrape_blog(
             outcome, count, removed = await _store_article(url, article, creator)
             ingested += count
             replaced += removed
-            skipped += outcome == "skipped"
-            extracted += outcome != "skipped"
+            left_out += outcome == "removed"
+            skipped += outcome in ("skipped", "removed")
+            extracted += outcome not in ("skipped", "removed")
             failed += outcome == "failed"
             if outcome != "failed":
                 read[url] = time.time()
+    except RecordUnavailable as exc:
+        raise RecordUnavailable(
+            f"The scrape stopped at {url}, and what was stored before that stays. {exc}") from exc
     finally:
         # Also when the run is stopped, so that the next one carries on.
         await asyncio.to_thread(_record_progress, creator, read)
@@ -622,6 +653,7 @@ async def scrape_blog(
         "skipped": skipped,
         "failed": failed,
         "unfetched": unfetched,
+        "removed": left_out,
         "replaced": replaced,
     }
     logger.info("Scrape complete for %s: %s", name, summary)

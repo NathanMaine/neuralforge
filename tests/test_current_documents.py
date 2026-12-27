@@ -13,6 +13,7 @@ from forge.ingest.document_loader import is_withdrawn
 from forge.layers.engine import get_context
 from forge.layers.ranker import prefer_current
 from forge.mcp.tools import get_context as context_tool
+from tests.nist_forms import withdrawn_draft
 
 NOTICE = (
     "Date updated: September 26, 2025\nWithdrawn NIST Technical Series Publication\n"
@@ -25,11 +26,31 @@ class TestWithdrawalNotice:
     def test_nists_notice_is_recognised_across_line_breaks(self):
         assert is_withdrawn(NOTICE.replace(" ", "\n"))
 
+    def test_so_is_the_one_in_front_of_a_draft(self):
+        assert is_withdrawn(f"{withdrawn_draft('NIST SP 800-171r3')} Protecting CUI")
+        assert not is_withdrawn("Withdrawn Draft Policies This page lists every draft that has been withdrawn.")
+
     def test_talking_about_withdrawn_requirements_is_not_a_notice(self):
         assert not is_withdrawn("Certain requirements have been withdrawn and merged.")
 
-    def test_a_notice_quoted_deep_inside_a_document_is_not_its_own(self):
-        assert not is_withdrawn("x " * 3000 + NOTICE)
+    def test_only_the_date_of_its_last_change_stands_above_it(self):
+        dated, notice = NOTICE.split("\n", 1)
+        assert is_withdrawn(notice) and is_withdrawn("\ufeff" + NOTICE)
+        assert not is_withdrawn(f"Memo of May 14, 2024\n{notice}")
+
+    @pytest.mark.parametrize("before", ["x " * 3000, "NIST put this in front of the old guideline: ", (
+        "Security Team memo. NIST has withdrawn a publication that our procedures cite. Replace the old "
+        "reference in every contract by June, and tell the help desk once you have. Its notice reads: ")])
+    def test_a_notice_quoted_inside_a_document_is_not_its_own(self, before):
+        assert not is_withdrawn(before + NOTICE)
+
+    def test_a_list_of_withdrawn_publications_is_not_one(self):
+        assert not is_withdrawn("Withdrawn NIST Technical Series Publications This page lists every "
+                                "publication that has been withdrawn, and where to find its successor.")
+
+    def test_nor_is_a_page_that_explains_such_a_notice(self):
+        assert not is_withdrawn("Withdrawn NIST Technical Series Publication: what this notice means "
+                                "and how to find the current edition.")
 
 
 def _hit(name, withdrawn=False):
@@ -81,21 +102,22 @@ def _upload(text, **form):
             files={"file": ("doc.txt", text.encode(), "text/plain")},
             data=form,
         )
-    return response.json()["withdrawn"], ingest.call_args.kwargs["withdrawn"]
+    return response.json()["withdrawn"], ingest.call_args.kwargs["marks"]
 
 
+@pytest.mark.usefixtures("nothing_stored")
 class TestUpload:
     def test_a_document_carrying_the_notice_is_marked_withdrawn(self):
-        assert _upload(NOTICE + "Media sanitization.") == (True, True)
+        assert _upload(NOTICE + "Media sanitization.") == (True, {"withdrawn": True})
 
     def test_an_ordinary_document_is_current(self):
-        assert _upload("Media sanitization.") == (False, False)
+        assert _upload("Media sanitization.") == (False, {})
 
     def test_the_uploader_can_keep_a_withdrawn_edition_current(self):
-        assert _upload(NOTICE + "Requirements.", withdrawn="false") == (False, False)
+        assert _upload(NOTICE + "Requirements.", withdrawn="false") == (False, {})
 
     def test_the_uploader_can_mark_a_document_that_carries_no_notice(self):
-        assert _upload("An old clause.", withdrawn="true") == (True, True)
+        assert _upload("An old clause.", withdrawn="true") == (True, {"withdrawn": True})
 
 
 @pytest.mark.asyncio
@@ -108,7 +130,7 @@ async def test_only_withdrawn_passages_are_flagged_and_keep_their_ids():
          patch("forge.core.qdrant_client.upsert_points",
                side_effect=lambda points: stored.extend(points) or len(points)):
         await ingest_chunks(["a passage"], "NIST", "t", "s.pdf")
-        await ingest_chunks(["a passage"], "NIST", "t", "s.pdf", withdrawn=True)
+        await ingest_chunks(["a passage"], "NIST", "t", "s.pdf", marks={"withdrawn": True})
 
     current, old = stored
     assert "withdrawn" not in current["payload"]

@@ -13,13 +13,13 @@ import itertools
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
 import zipfile
 import zlib
 from pathlib import Path
-from typing import Optional
 
 from forge import config
 
@@ -27,6 +27,12 @@ logger = logging.getLogger(__name__)
 
 # Parsing a PDF can take hundreds of megabytes, so uploads take turns.
 _PDF_LOCK = threading.Lock()
+
+# How NIST's notice begins, on a sheet in front of a publication or a draft. Only a date can stand
+# above it.
+_NOTICE = re.compile(
+    r"\W*(?:Date updated:[\w ,]{8,24} )?"
+    r"Withdrawn (?:NIST Technical Series Publication(?!s)|Draft Warning Notice)")
 
 
 class DocumentTooLarge(ValueError):
@@ -48,22 +54,12 @@ def too_large() -> DocumentTooLarge:
 
 
 def is_withdrawn(text: str) -> bool:
-    """Whether a document opens with NIST's notice that it has been withdrawn."""
-    opening = " ".join(text[:4000].split())
-    return ("Withdrawn NIST Technical Series Publication" in opening
-            and "has been withdrawn" in opening)
+    """Whether a document opens with NIST's notice that it has been withdrawn.
 
-
-def still_required_for(text: str) -> Optional[str]:
-    """What still requires a withdrawn document, if anything does.
-
-    32 CFR 170.14(c)(3) makes CMMC Level 2 identical to SP 800-171 Rev. 2, which NIST
-    withdrew in May 2024 in favour of Rev. 3.
+    A memo can quote the notice, and a list of withdrawn publications can be called like it.
     """
     opening = " ".join(text[:4000].split())
-    if "Withdrawn Publication Series/Number NIST SP 800-171r2 " in opening:
-        return config.LEVEL_2
-    return None
+    return _NOTICE.match(opening) is not None and "has been withdrawn" in opening
 
 
 def _read_part(archive, name: str) -> str:

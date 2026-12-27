@@ -52,6 +52,7 @@ def test_missing_collection_is_just_empty():
     missing = httpx.Response(404, request=httpx.Request("POST", "http://qdrant"))
     with patch.object(qdrant_client.httpx, "post", return_value=missing):
         assert qdrant_client.search_vectors([0.1, 0.2]) == []
+        assert qdrant_client.read_passages(["document"]) == []
 
 
 def test_chat_answers_but_says_retrieval_failed():

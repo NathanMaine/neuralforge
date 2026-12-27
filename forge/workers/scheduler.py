@@ -1,13 +1,14 @@
 """Background task scheduler using APScheduler.
 
-Runs discovery (every 6 hours) and blog scraping (daily at 2 AM)
-as background jobs.
+Runs discovery (every 6 hours), blog scraping (daily at 2 AM) and the
+clean-up (weekly at 3 AM) as background jobs.
 """
 import logging
 from typing import Optional
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
+from forge import config
 from forge.config import DISCOVERY_INTERVAL_HOURS
 
 logger = logging.getLogger(__name__)
@@ -37,6 +38,7 @@ def start_scheduler() -> AsyncIOScheduler:
     Registers:
     - Discovery worker: runs every ``DISCOVERY_INTERVAL_HOURS`` hours.
     - Scrape worker: runs daily at 2:00 AM.
+    - Clean-up worker: runs on ``CLEANUP_DAY`` at 3:00 AM, unless that is ``off``.
 
     Returns
     -------
@@ -50,6 +52,7 @@ def start_scheduler() -> AsyncIOScheduler:
         return scheduler
 
     # Import workers here to avoid circular imports
+    from forge.workers.cleanup_worker import run_cleanup
     from forge.workers.discovery_worker import run_discovery
     from forge.workers.scrape_worker import run_scrape
 
@@ -74,10 +77,23 @@ def start_scheduler() -> AsyncIOScheduler:
         replace_existing=True,
     )
 
+    # Clean-up: once a week at 3 AM
+    if config.CLEANUP_DAY != "off":
+        scheduler.add_job(
+            run_cleanup,
+            "cron",
+            day_of_week=config.CLEANUP_DAY,
+            hour=3,
+            minute=0,
+            id="cleanup_worker",
+            name="Data Clean-up",
+            replace_existing=True,
+        )
+
     scheduler.start()
     logger.info(
-        "Scheduler started: discovery every %dh, scraping daily at 2 AM",
-        DISCOVERY_INTERVAL_HOURS,
+        "Scheduler started: discovery every %dh, scraping daily at 2 AM, clean-up at 3 AM (day: %s)",
+        DISCOVERY_INTERVAL_HOURS, config.CLEANUP_DAY,
     )
     return scheduler
 

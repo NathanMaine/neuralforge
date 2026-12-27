@@ -493,6 +493,12 @@ class TestLookup:
         named = [h for h in search_candidates([0.1], 60, query="AC-11") if "named" in h]
         assert [h["text"].split()[4] for h in named] == ["day-4", "catalog"]
 
+    def test_the_newest_upload_counts_also_when_the_clocks_go_back(self, store):
+        for which, at in (("older", "2026-11-01T01:50:00-04:00"), ("newer", "2026-11-01T01:10:00-05:00")):
+            store.add("policy.pdf", 1, f"AC-11 DEVICE LOCK Control: {which} {FILLER}", 0.6, ingested_at=at)
+        named = [h for h in search_candidates([0.1], 60, query="AC-11") if "named" in h]
+        assert [h["text"].split()[4] for h in named] == ["newer"]
+
     def test_the_same_file_of_two_creators_takes_one_place(self, store):
         for creator in ("NIST", "Legal"):
             store.add("guide.pdf", 1, f"3.5.3 Use two factors. {FILLER}", 0.6, creator=creator)

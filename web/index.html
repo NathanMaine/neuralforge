@@ -45,6 +45,35 @@
             </div>
         </section>
 
+        <!-- Data clean-up: outdated documents, see cleanup.js -->
+        <section class="cleanup-section">
+            <div class="cleanup-head">
+                <h2>Data clean-up</h2>
+                <button class="quiet-btn" id="cleanup-run" type="button">Run now</button>
+            </div>
+            <p id="cleanup-status" role="status" tabindex="-1"></p>
+            <ul class="cleanup-report" id="cleanup-report"></ul>
+            <p class="cleanup-problem" id="cleanup-answer-problem" role="alert" tabindex="-1"></p>
+            <div id="cleanup-suggestions"></div>
+            <details id="cleanup-documents">
+                <summary>All documents</summary>
+                <div class="cleanup-find">
+                    <input type="search" id="cleanup-filter" placeholder="Title, file or creator" aria-label="Find documents" />
+                    <select id="cleanup-state" aria-label="State">
+                        <option value="">Every state</option>
+                        <option value="current">Current</option>
+                        <option value="outdated">Outdated</option>
+                        <option value="hidden">Hidden</option>
+                        <option value="removed">Removed</option>
+                    </select>
+                    <span id="cleanup-count" role="status" tabindex="-1"></span>
+                </div>
+                <p class="cleanup-problem" id="cleanup-change-problem" role="alert" tabindex="-1"></p>
+                <div id="cleanup-rows"></div>
+            </details>
+            <datalist id="cleanup-titles"></datalist>
+        </section>
+
         <!-- Experts List -->
         <section class="experts-section">
             <h2>Experts</h2>
@@ -69,5 +98,6 @@
     </footer>
 
     <script src="/static/app.js"></script>
+    <script src="/static/cleanup.js"></script>
 </body>
 </html>

@@ -32,13 +32,14 @@ CLASSIFICATION_PROMPT = (
 
 
 def find_closest_passages(expert_a: str, expert_b: str) -> Optional[tuple[str, str, float]]:
-    """Return ``(text_a, text_b, similarity)`` for the pair's closest passages.
+    """Return ``(text_a, text_b, similarity)`` for the pair's closest current passages.
 
     *None* when nothing reaches ``DISCOVERY_MIN_SIMILARITY``. Blocking.
     """
     best: Optional[tuple[str, str, float]] = None
     for point in qdrant_client.sample_points(expert_a, _SAMPLE_SIZE):
-        for hit in qdrant_client.search_vectors(point["vector"], limit=1, expert=expert_b):
+        for hit in qdrant_client.search_vectors(
+                point["vector"], limit=1, expert=expert_b, current_only=True):
             if hit["score"] >= DISCOVERY_MIN_SIMILARITY and (best is None or hit["score"] > best[2]):
                 best = (point["text"], hit["text"], hit["score"])
     return best

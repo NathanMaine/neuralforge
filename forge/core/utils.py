@@ -3,8 +3,12 @@ import hashlib
 import json
 import os
 import re
-from datetime import datetime
+from contextlib import suppress
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
+
+LONG_AGO = datetime.min.replace(tzinfo=timezone.utc)
 
 
 def slugify(text: str) -> str:
@@ -46,9 +50,32 @@ def write_json(path: Path, data) -> None:
         json.dump(data, f, indent=2)
         f.flush()
         os.fsync(f.fileno())
+    put_in_place(temporary, path)
+
+
+def put_in_place(temporary: Path, path: Path) -> None:
+    """Give a finished file its name, so that a power cut cannot bring back the one before."""
     os.replace(temporary, path)
+    with suppress(OSError):  # not every system can save a folder
+        folder = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
 
 
 def now_iso() -> str:
-    """Return the current datetime as an ISO 8601 string."""
-    return datetime.now().isoformat()
+    """Return the current server time as an ISO 8601 string, with its distance from UTC."""
+    return datetime.now().astimezone().isoformat()
+
+
+def moment(at: Optional[str]) -> datetime:
+    """The point in time that *at* names, to compare it with others.
+
+    As text they do not compare: the clocks go back in autumn. A time without a distance from
+    UTC is server time, and one that cannot be read is ``LONG_AGO``.
+    """
+    try:
+        return datetime.fromisoformat(at or "").astimezone()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return LONG_AGO

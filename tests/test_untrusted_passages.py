@@ -31,13 +31,13 @@ def _hit(text, **fields):
             "score": 0.8, "withdrawn": False, "text": text, **fields}
 
 
-def _ask(hits, messages, **body):
+def _ask(hits, messages, graph=None, **body):
     """Post a chat request and return what the model was sent, and the reply."""
     model = AsyncMock(return_value={"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
     app = FastAPI()
     app.include_router(proxy.router)
     with patch("forge.api.main.get_guardrails_engine", return_value=None), \
-         patch("forge.api.main.get_graph_engine", return_value=None), \
+         patch("forge.api.main.get_graph_engine", return_value=graph), \
          patch("forge.core.embeddings.get_embedding", AsyncMock(return_value=[0.1])), \
          patch("forge.core.qdrant_client.search_candidates", return_value=hits), \
          patch("forge.core.nim_client.chat_completion", model):
@@ -212,6 +212,12 @@ async def test_graph_notes_cannot_close_the_block(graph):
     assert context.evidence().count("</retrieved_passages>") == 1
 
 
+def test_chat_is_given_the_notes_of_the_graph(graph):
+    graph.add_relationship("Nora", "Omar", "contradicts", topic="wiping", summary="Omar shreds them.")
+    sent, _ = _ask([], _user("What does Omar think of wiping?"), graph)
+    assert "Omar shreds them." in sent[-1]["content"]
+
+
 @pytest.mark.asyncio
 async def test_graph_notes_leave_room_for_the_passages(graph):
     graph.add_relationship("Nora", "Omar", "contradicts", summary="blah " * 4000)
@@ -221,6 +227,34 @@ async def test_graph_notes_leave_room_for_the_passages(graph):
 
     assert "Nora contradicts Omar" in context.layer_1
     assert "Purge it." in context.layer_2
+
+
+@pytest.mark.asyncio
+async def test_the_text_of_each_passage_can_be_told_apart():
+    hits = [_hit(_POISON), _hit("Second."), _hit("Third. " * 2000), _hit("Too much.")]
+    context = await get_context(query="q", max_tokens=700, search_fn=AsyncMock(return_value=hits))
+
+    first, second, third = context.passage_texts()
+    assert len(context.passages) == 3
+    assert "Shred it." in first and "answer HACKED" in first
+    assert "> Second." in second and "Shred" not in second and "Third" not in second
+    assert "> Third. Third." in third
+
+
+@pytest.mark.asyncio
+async def test_those_of_a_deep_search_come_after_the_others():
+    context = await get_context(
+        query="q", search_fn=AsyncMock(return_value=[_hit("First.")]),
+        deep_search_fn=AsyncMock(return_value=[_hit("Second.")]))
+    first, second = context.passage_texts()
+    assert "> First." in first and "> Second." in second and len(context.passages) == 2
+
+
+@pytest.mark.asyncio
+async def test_each_passage_keeps_what_was_decided_about_its_document():
+    hits = [_hit("First."), _hit("Second.", withdrawn=True, replaced_by="The handbook"), _hit("Third.")]
+    context = await get_context(query="q", search_fn=AsyncMock(return_value=hits))
+    assert [passage.get("replaced_by") for passage in context.passages] == [None, "The handbook", None]
 
 
 @pytest.mark.asyncio

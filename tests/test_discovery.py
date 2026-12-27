@@ -41,8 +41,8 @@ class TestFindClosestPassages:
     SAMPLES = [{"text": "alice one", "vector": [1.0]}, {"text": "alice two", "vector": [2.0]}]
 
     def _search(self, scores):
-        def search(vector, limit, expert):
-            assert expert == "bob"
+        def search(vector, limit, expert, current_only):
+            assert expert == "bob" and current_only
             return [{"text": f"bob for {vector[0]}", "score": scores[vector[0]]}]
         return search
 

@@ -1,6 +1,7 @@
 """Odd or hostile input must not crash a request, leak data or pass for success."""
 import asyncio
 import base64
+import json
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -194,3 +195,18 @@ def test_the_guardrails_library_cannot_log_message_text(caplog):
             logging.getLogger(f"nemoguardrails.{name}").error("User message: my secret question")
 
     assert "secret question" not in caplog.text
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/api/ingest/auto-capture", '{"messages": [], "creator": "\\ud800"}'),
+    ("/api/ingest/blog", '{"url": "u", "name": "n", "creator": "c", "max_articles": NaN}'),
+])
+def test_a_refusal_can_show_what_json_cannot_carry(path, body):
+    """The usual reply repeats the bad value, which made it fail with a 500."""
+    from forge.api.main import app
+
+    answer = TestClient(app, raise_server_exceptions=False).post(
+        path, content=body, headers={"Content-Type": "application/json"})
+    assert answer.status_code == 422
+    assert answer.json()["detail"][0]["loc"][0] == "body"
+    json.loads(answer.text, parse_constant=pytest.fail)

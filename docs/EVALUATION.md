@@ -276,3 +276,41 @@ Embeddings hardly tell one control number from another, so search and chat now a
 The code was corrected between the first runs on these questions and the ones reported here, and again after them. The corrections came from code reviews, not from the answers, and the last ones left the passages of all 90 questions as they were. All the numbers asked about are defined in the library, so this does not show what happens with a number that is not.
 
 **A section of another document is still hard to find.** Other documents in this library have 62 sections numbered like a requirement. Asked "What does section 3.1.3 of NIST SP 800-137 say?" and the like, the platform had the right section among 20 passages for 10 of the 62, and for none before. It gives the requirement with that number instead.
+
+## Data clean-up, 2026-12-26
+
+The [data clean-up](../README.md#data-clean-up) was tried on a copy of the library: 76 documents in 25,672 passages, with the same model as above. Five of the documents no longer apply. NIST withdrew SP 800-61 Rev. 2, SP 800-88 Rev. 1 and SP 800-171 Rev. 2, the library holds an old text of DFARS 252.204-7021, and an FAQ is about the draft of SP 800-171 Rev. 3.
+
+**What it finds.** The rules found exactly these five. In its first full run the chat model compared 200 pairs of documents and added one suggestion, which was wrong: it took a newer document for the older one. Its evidence is now also checked for that, and it added none after that. So on this library the rules did all the work.
+
+**What it does by itself.** With `CLEANUP_AUTO=mark,hide`, `CLEANUP_TRUSTED=NIST` and both question sets:
+
+| Document | Result |
+|:---|:---|
+| SP 800-61 Rev. 2, SP 800-88 Rev. 1 | Hidden: 3 and 5 of the 90 questions test them, and none loses a needed fact |
+| SP 800-171 Rev. 2 | Kept as outdated, because CMMC Level 2 requires it |
+| DFARS 252.204-7021, the FAQ | On the approval list: their evidence is not certain |
+
+The run took 140 seconds, nearly all of it for the model's 200 comparisons. The next one took 4 seconds and changed nothing. Only the marks of the 1,552 passages concerned were changed, and no text or vector. For 11 of the 90 questions the passages do not hold the whole known answer in the first place. The run says so, because nobody would see those get worse.
+
+**Answers.** All 90 questions were asked twice in each of three versions: without the clean-up, with its marks, and with the first two documents hidden. A fact counts by text matching, which misses right answers in other words. Nobody has read and graded these answers. They come from the first version of the feature. The present one, corrected after several reviews, marks and hides the same documents. The run above and the way back below are from the present one.
+
+| Without a grader, two runs each | 60 compliance questions: all facts | The old figure given as current, of 10 | 30 control-number questions: all facts |
+|:---|---:|---:|---:|
+| Without the clean-up | 82%, 83% | 1, 1 | 100%, 97% |
+| With its marks | 83%, 83% | 0, 0 | 100%, 100% |
+| Two documents hidden | 83%, 80% | 1, 0 | 100%, 100% |
+
+The answers are as good as before, not better:
+
+- **The differences are the model's wording.** Six questions did not get the same result in all six runs. Each of them was given the same passages in all three versions.
+- **The marks changed no choice of passages.** Search already put these documents last, because they were marked when they were uploaded. For 26 questions the model now reads a clearer label.
+- **Hiding changed the passages of 17 questions and the result of none.** The outdated passages that the model is given fell from 54 to 28 of 1,800. All 28 are from SP 800-171 Rev. 2, which has to stay.
+
+**The way back.** SP 800-88 Rev. 1 (366 passages) was hidden, removed and restored, which took 0.1, 2.1 and 0.8 seconds. Its backup is 1.5 MB. Afterwards all 25,672 passages were the same as before, vectors included.
+
+**What this does not show.**
+
+- It is one library, and nearly all of it is US government publications, whose notices and numbers the rules can read. In a library of notes or proposals, only the file names, copies and earlier decisions give evidence.
+- The question sets were written for this library. In another one, no question tests the documents until somebody writes some, and until then a run asks before it hides anything.
+- Before these versions, four documents that answers need were hidden one at a time as a test. The questions noticed three. SP 800-171 Rev. 2 was not noticed, because a CMMC guide repeats its text. The count of how often other documents name an edition catches that one: a guide names it 335 times.

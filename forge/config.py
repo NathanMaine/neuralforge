@@ -18,6 +18,11 @@ def _json_object(name: str) -> dict:
     return value
 
 
+def _names(name: str, default: str = "") -> set[str]:
+    """A setting holding names with commas between them."""
+    return {part.strip() for part in os.environ.get(name, default).split(",") if part.strip()}
+
+
 def _whole_number(name: str, default: int, minimum: int) -> int:
     """An optional setting holding a whole number of at least *minimum*."""
     raw = os.environ.get(name, "").strip()
@@ -85,11 +90,7 @@ API_KEY = os.environ.get("NEURALFORGE_API_KEY", "").strip()
 BIND = os.environ.get("NEURALFORGE_BIND", "127.0.0.1")
 # Set by a deployment that controls where the port is published, as compose does.
 BIND_DECLARED = "NEURALFORGE_BIND" in os.environ
-ALLOWED_HOSTS = {
-    h.strip() for h in
-    os.environ.get("NEURALFORGE_ALLOWED_HOSTS", "localhost,127.0.0.1,::1").split(",")
-    if h.strip()
-}
+ALLOWED_HOSTS = _names("NEURALFORGE_ALLOWED_HOSTS", "localhost,127.0.0.1,::1")
 
 # Search
 SEARCH_DEFAULT_LIMIT = 10
@@ -112,3 +113,25 @@ DISCOVERY_PAIRS_PER_RUN = int(os.environ.get("DISCOVERY_PAIRS_PER_RUN", "20"))
 DISCOVERY_CONFIDENCE_FLOOR = float(os.environ.get("DISCOVERY_CONFIDENCE_FLOOR", "0.6"))
 # Two experts share a topic when two of their passages are at least this similar.
 DISCOVERY_MIN_SIMILARITY = float(os.environ.get("DISCOVERY_MIN_SIMILARITY", "0.65"))
+
+# Data clean-up
+# The day of the weekly run, at 03:00.
+CLEANUP_DAY = os.environ.get("CLEANUP_DAY", "sun").strip().lower() or "sun"
+if CLEANUP_DAY not in ("mon", "tue", "wed", "thu", "fri", "sat", "sun", "off"):
+    raise RuntimeError("CLEANUP_DAY must be mon, tue, wed, thu, fri, sat, sun or off.")
+# Steps of a run that need no approval: none, "mark" or "mark,hide".
+CLEANUP_AUTO = _names("CLEANUP_AUTO")
+if "remove" in CLEANUP_AUTO:
+    raise RuntimeError(
+        "CLEANUP_AUTO cannot hold remove: a document is only removed after a person approves it. "
+        "Use mark, or mark,hide.")
+if CLEANUP_AUTO not in (set(), {"mark"}, {"mark", "hide"}):
+    raise RuntimeError("CLEANUP_AUTO must be empty, mark, or mark,hide.")
+# Days that a document stays hidden before a run offers to remove it.
+CLEANUP_WAIT_DAYS = _whole_number("CLEANUP_WAIT_DAYS", 30, minimum=1)
+# Question sets, see forge/eval/golden.py: a document is hidden only if no answer is lost.
+CLEANUP_QUESTIONS = sorted(_names("CLEANUP_QUESTIONS"))
+# Publishers whose own records count as certain evidence that a document was replaced.
+CLEANUP_TRUSTED = _names("CLEANUP_TRUSTED")
+# The most pairs of documents that one run gives to the model. 0 leaves the model out.
+CLEANUP_MODEL_CHECKS = _whole_number("CLEANUP_MODEL_CHECKS", 200, minimum=0)

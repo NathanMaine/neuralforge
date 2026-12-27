@@ -338,11 +338,11 @@ class TestSearchVectors:
         assert any(f["key"] == "creator" and f["match"]["value"] == "bob" for f in must)
 
     @patch("forge.core.qdrant_client._post")
-    def test_no_filter_when_none_provided(self, mock_post):
+    def test_only_hidden_passages_are_left_out_when_no_filter_is_given(self, mock_post):
         mock_post.return_value = _mock_response({"result": []})
         search_vectors(self._VECTOR)
         body = mock_post.call_args.kwargs.get("json") or mock_post.call_args[1].get("json")
-        assert "filter" not in body
+        assert body["filter"] == {"must_not": [{"key": "hidden", "match": {"value": True}}]}
 
     @patch("forge.core.qdrant_client._post")
     def test_empty_results(self, mock_post):

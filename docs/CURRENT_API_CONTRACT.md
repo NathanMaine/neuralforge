@@ -1,6 +1,6 @@
 # NeuralForge Current API Contract
 
-Date: 2026-12-23
+Date: 2026-12-26
 
 This document records the API surface implemented in the codebase. `/api/v1/*` is not supported and has no aliases; the migration map at the end is for older clients.
 
@@ -9,6 +9,7 @@ This document records the API surface implemented in the codebase. `/api/v1/*` i
 The route inventory below is derived from FastAPI route decorators in:
 
 - [forge/api/main.py](../forge/api/main.py)
+- [forge/api/routes/cleanup.py](../forge/api/routes/cleanup.py)
 - [forge/api/routes/dashboard.py](../forge/api/routes/dashboard.py)
 - [forge/api/routes/events.py](../forge/api/routes/events.py)
 - [forge/api/routes/graph.py](../forge/api/routes/graph.py)
@@ -95,7 +96,9 @@ Returns:
 
 - Query text.
 - Extracted keywords.
-- Search results, each with `withdrawn` (`true` for a passage from a withdrawn document). While enough current passages exist, a withdrawn one is returned only if it ranks among the best `limit`, and withdrawn ones get at most a quarter of `limit` (one place when `limit` is 2 or 3, none when it is 1), and are listed after them. In a question about CMMC Level 2, passages of SP 800-171 Rev. 2 count as current and also carry `required_for`.
+- Search results, each with `withdrawn` (`true` for a passage from an outdated document). While enough current passages exist, an outdated one is returned only if it ranks among the best `limit`, and outdated ones get at most a quarter of `limit` (one place when `limit` is 2 or 3, none when it is 1), and are listed after them. Where they are known, `reason` and `replaced_by` say why it is outdated and the title of what replaced it.
+- `required_for`, on passages of an outdated edition that something still requires, when the question is about that: they count as current in it. In a question about CMMC Level 2 these are the passages of SP 800-171 Rev. 2.
+- Passages of [hidden](#data-clean-up-routes) documents are never returned.
 - When the query names a control, requirement, practice or clause number, such as `AC-11`, `3.5.3`, `IR.L3-3.6.1e` or `252.204-7009`, the passages that define it come first, in up to half of the places. Any others that define it keep the place they earn by closeness and keywords. See [Questions that name a number](#questions-that-name-a-number).
 - Layered context fields: `layer_0`, `layer_1`, `layer_2`, `layer_3`, `total_tokens`, `layers_used`, `experts_referenced`, and `assembled`. Retrieved lines in layers 1 to 3 start with `> `, as the model receives them.
 
@@ -156,11 +159,23 @@ Fields:
 - `file`: required upload file.
 - `creator`: optional form field, default `upload`.
 - `title`: optional form field.
-- `withdrawn`: optional form field, `true` or `false`. Left out, a document that opens with NIST's withdrawal notice is marked withdrawn. Other publishers' notices are not recognised.
+- `withdrawn`: optional form field, `true` or `false`. Left out, a document that opens with one of NIST's two withdrawal notices is marked withdrawn: the one for old editions, or the one for drafts. Other publishers' notices are not recognised.
+- `restore`: optional form field, default `false`. With `true`, a text that the data clean-up removed is stored again, and one that it hid can be found again.
 
-The response includes `withdrawn`, what was stored. Search, chat and the MCP search tools prefer passages from other documents over withdrawn ones; nothing is removed, because a rule can still require a withdrawn edition. To change the mark on a stored document, upload the same file again with the same `creator`.
+The response includes `state` (`current`, `outdated` or `hidden`), `withdrawn` (`true` for the last two) and `note`, a sentence for the uploader or `null`. Search, chat and the MCP search tools prefer passages from other documents over outdated ones; nothing is removed, because a rule can still require an outdated edition.
 
-One such rule is built in: 32 CFR 170.14(c)(3) makes the CMMC Level 2 requirements identical to those in NIST SP 800-171 Rev. 2, which NIST has withdrawn. If the file opens with NIST's notice for that edition, its passages are stored with `required_for: "CMMC Level 2"`. They count as current when the question mentions Level 2 or `L2`, and as withdrawn otherwise. Levels of other schemes are not taken for it when they are written as in `FIPS 140-2 Level 2`, `security level 2`, `assurance level 2` or `impact level 2`. A copy stored before this existed has to be uploaded again, with the same `creator`, to get the mark.
+What was decided earlier about a document still holds when the same text is uploaded again, and `note` says so:
+
+| Uploaded | What happens |
+|:---|:---|
+| The same text, marked or hidden | The decision stays. `withdrawn=false` lifts it, and so does `PATCH /api/documents`. `restore=true` brings a hidden one back |
+| A different text under the same name | It counts as current, and the next clean-up run suggests marking it as well |
+| The same text under another name | It counts as current. If the other copy was marked, hidden or removed, the next clean-up run asks about this one |
+| A text that was removed, or an older one that was removed with it | `409`, and nothing is stored, unless `restore` is set |
+
+If the record of decisions cannot be read, an upload is stored all the same and `note` says that an earlier decision may be missing. With `restore` it returns `503` and stores nothing. What you say with `withdrawn` or `restore` is recorded once the text is stored. If that fails, the reply is `503` and says so, and uploading the file again in the same way finishes it. The same goes for a `503` that says that passages from an earlier upload could not be marked like this one.
+
+One such rule is built in: 32 CFR 170.14(c)(3) makes the CMMC Level 2 requirements identical to those in NIST SP 800-171 Rev. 2, which NIST has withdrawn, and 32 CFR 170 also names SP 800-171A of June 2018, which NIST has replaced. If one of these is uploaded with NIST's notice or with `withdrawn=true`, its passages are stored with `required_for: "CMMC Level 2"`. It is recognised by that notice, by NIST's title page with the address of the publication, or else if its title or its file name is nothing but that number. A draft of either is not required, and neither is a document that is only called after one, such as a self-assessment. The passages count as current when the question mentions Level 2 or `L2`, and as withdrawn otherwise. Any other outdated document can get such a note through `PATCH /api/documents`. Levels of other schemes are not taken for it when they are written as in `FIPS 140-2 Level 2`, `security level 2`, `assurance level 2` or `impact level 2`. A copy stored before this existed has to be uploaded again, with the same `creator`, or marked by hand.
 
 - `replace`: optional form field, default `false`. With `true`, passages of an earlier version are removed once every new passage is stored. The earlier version is whatever document is stored under the same file name and `creator`. A file name that holds what looks like personal data, such as a 10-digit number, is stored masked, and other files can then have the same name: `replace` answers `400` for it and stores nothing.
 
@@ -176,14 +191,15 @@ Current behavior:
 - Loads/extracts document text.
 - Scrubs PII.
 - Chunks text.
+- Asks the record of clean-up decisions what holds for this text.
 - Calls `ingest_chunks()`.
 - Publishes an `ingest_complete` event.
 
 ### `DELETE /api/ingest/documents`
 
-Purpose: removes every passage stored under a `creator` and a `source`. This cannot be undone.
+Purpose: deletes every passage stored under a `creator` and a `source`. No backup is kept, so this cannot be undone. To take an outdated document out of the library with a backup, see [Data Clean-up Routes](#data-clean-up-routes).
 
-Both are required query parameters. `source` is what the upload response and search results show: a file name, or the address of a scraped article. A masked file name (with `[REDACTED]` in it) can stand for several files, and all of them are removed. A scraped article comes back on a later run while its source is configured.
+Both are required query parameters. `source` is what the upload response and search results show: a file name, or the address of a scraped article. A masked file name (with `[REDACTED]` in it) can stand for several files, and all of them are removed. A scraped article comes back on a later run while its source is configured. The record of clean-up decisions keeps what was decided about it, with the title and the quoted evidence.
 
 Returns `{"creator", "source", "deleted"}`, `404` when nothing is stored under that pair, and `503` when the vector database cannot be reached. The expert stays in the knowledge graph.
 
@@ -207,7 +223,7 @@ JSON body:
 
 The URL must be plain `http` or `https`, without credentials, and resolve to a public address, or the request returns `400`. Redirects and discovered links are checked the same way and are not fetched if they fail; if that leaves nothing to store, the request returns `502`.
 
-Returns `502` when nothing was stored and nothing was already stored, including when no article could be found or fetched. The response counts `unfetched` (the part of `skipped` that could not be fetched) and `failed`.
+Returns `502` when nothing was stored and nothing was already stored, including when no article could be found or fetched. The response counts `unfetched` (the part of `skipped` that could not be fetched), `removed` (the part of `skipped` that was left out because the data clean-up removed it) and `failed`. An article that was marked, hidden or removed stays so when its text changes. It also stays so at another address of that `creator` that shows the text that was judged, unless the library has it there already, see [Articles](DATA_CLEANUP_SPEC.md#articles). If the record of clean-up decisions cannot be read, the request returns `503` and fetches nothing, because a removed article could come back.
 
 `max_articles` is at least 1. Each run reads addresses it has never read first, then the ones read longest ago, so repeated runs work through a long blog. An article whose text changed replaces its older passages, and `replaced` counts the ones removed. That includes a page that answers `200` with something else, such as a maintenance notice; the article returns when the address is read again.
 
@@ -289,6 +305,135 @@ Known issue:
 Purpose: returns process-local auto-capture stats.
 
 Implemented in: [forge/api/routes/ingest.py](../forge/api/routes/ingest.py)
+
+## Data Clean-up Routes
+
+Outdated documents are marked, hidden and removed through these routes. The [README](../README.md#data-clean-up) explains the feature, and the [specification](DATA_CLEANUP_SPEC.md) has the rules and guards in full.
+
+Implemented in: [forge/api/routes/cleanup.py](../forge/api/routes/cleanup.py)
+
+| `state` | In search and chat | Passages |
+|:---|:---|:---|
+| `current` | Used normally | Stored |
+| `outdated` | Gives way to current documents and is labelled | Stored |
+| `hidden` | Not used | Stored |
+| `removed` | Not used | Deleted, with a backup |
+
+A document is a `creator` and a `source`; its text is the newest upload under that name. Only uploads and blog articles take part. What is decided is recorded first, in `cleanup/decisions.json` in the data folder, and then copied to the passages, so a decision holds even if the index is built again.
+
+Failures, for all of them:
+
+- `400`: the change makes no sense, such as a replacement that is not in the library.
+- `404`: nothing is stored under that name, or the suggestion is not on the list any more.
+- `409`: it cannot be done as things are now. The message says why, for example because the text has changed or somebody has decided since.
+- `422`: a field is missing, misspelled or too long.
+- `503`: Qdrant, the embedding service, the record, the approval list, a question set or a backup cannot be used. The message says whether anything was changed. If a decision was recorded and the passages could not follow, the next run puts them right.
+
+### `GET /api/documents`
+
+Purpose: lists every uploaded document and followed article, removed ones included.
+
+Returns `documents`, `count`, and `removed_passages`. These are what else can come back from a backup: passages that an earlier upload had left behind, and earlier texts of a document that has another text now, or whose later text was removed as well. Each entry has:
+
+| Field | Meaning |
+|:---|:---|
+| `creator`, `source`, `title`, `source_type` | Which document it is. `source_type` is `document` or `blog`, and `null` for a removed one |
+| `passages`, `left_behind` | Its passages, and those that earlier uploads under this name left behind |
+| `stored_at` | When its text was stored |
+| `state`, `decided_by`, `decided_at` | The state, and who decided that: `person`, `rule`, or `upload` if it was only stored |
+| `reason` | `withdrawn`, `replaced`, `draft`, `stored twice` or `no longer applies` |
+| `replaced_by` | `title`, and `creator` and `source` if the newer document is in the library |
+| `required_for` | What still requires it, such as `CMMC Level 2` |
+| `found_by`, `evidence`, `evidence_from` | The rule that found it, or `model`, with the words that show it and the document they are from |
+| `backup` | The name of the backup file, for a removed document |
+| `also_at` | A list of the other addresses where an article was seen that was marked, hidden or removed. Empty for anything else |
+
+### `PATCH /api/documents`
+
+Purpose: marks a document as outdated, hides it, or brings it back, also after it was removed.
+
+```json
+{
+  "creator": "Security Team",
+  "source": "access-policy-2023.pdf",
+  "state": "outdated",
+  "replaced_by": {"creator": "Security Team", "source": "access-policy-2025.pdf"},
+  "required_for": "Contract 7"
+}
+```
+
+- `creator` and `source` name the document. The other fields change it, and one that is left out stays as it is.
+- `state`: `current`, `outdated` or `hidden`. `current` lifts everything, so `reason`, `replaced_by` and `required_for` cannot be given with it.
+- `replaced_by`: a document in the library, or a title as text for one that is kept elsewhere. `null` empties it. A document that is not in the library returns `400`, and two documents that would replace each other return `409`.
+- `required_for`: up to 100 characters. The document counts as current in a question that contains these words; `CMMC Level 2` is also recognised as `Level 2` and `L2`. `null` or an empty text removes the note. Left out when a current document is marked, SP 800-171 Rev. 2 and SP 800-171A of June 2018 get `CMMC Level 2`, if they are recognised as [above](#post-apiingestdocuments).
+- `reason`: only needed to correct it. Left out, it is `replaced` or `no longer applies`, depending on `replaced_by`, unless the document already has another one.
+- `backup`: which backup to restore, if several texts of this name were removed. Left out, the latest one comes back. The others stay removed. A backup can also hold older passages that went with the document. Those that somebody has decided about by themselves since do not come back with it.
+- `stored_at`: optional, as in the list. If the document was uploaded again or removed since, the change is refused with `409`.
+- `decided_at`: optional, as in the list. If something else was decided about the document since, the change is refused with `409`, and the message says what holds now. The dashboard sends both, so that a page that was opened earlier does not undo what somebody else decided.
+
+Returns the document as in the list. Search and chat follow at once, and nothing is embedded again. The exception is a restored document whose embedding model has changed since: its text is embedded with today's model.
+
+The API does not take `removed` as a state. A document is only removed by accepting the suggestion to do so.
+
+### `POST /api/cleanup/run`
+
+Purpose: starts a run now. Returns `202` with `{"running": true}`, and `409` if a run is going on. The run goes on in the background and its result is in `GET /api/cleanup`.
+
+### `GET /api/cleanup`
+
+Purpose: returns the approval list, the last ten reports, the next run and the settings.
+
+- `running`: whether a run is going on.
+- `suggestions`: what waits for an answer, see the first table below.
+- `reports`: the last ten runs, the latest first, see the second one.
+- `next_run`: a date and time with its offset, such as `2026-12-27 03:00:00+00:00`, or `null` without a weekly run.
+- `settings`: `day`, `auto`, `wait_days`, `trusted`, `questions` and `model_checks`.
+
+| In a suggestion | Meaning |
+|:---|:---|
+| `id` | Names it in an answer. It changes with anything else that the suggestion shows |
+| `creator`, `source`, `title` | The document |
+| `fingerprint`, `left_behind` | Hashes of the text it is about, and of the passages of earlier uploads that a removal would take too |
+| `propose` | The step, see the third table |
+| `reason`, `replaced_by`, `required_for`, `found_by`, `evidence`, `evidence_from` | As in the list of documents |
+| `certain` | Whether a run may mark the document by itself, if that is allowed |
+| `notes` | What to know before answering. For `hidden`, except for a second copy, that includes which known answers would lose something if only this document went, as things were when the run looked |
+| `cited_by` | The current documents that name this edition most often, with how often. `null` for a document without a publication number, for which this cannot be checked |
+
+| In a report | Meaning |
+|:---|:---|
+| `by`, `started_at`, `finished_at` | `person` or `schedule`, and when the run was |
+| `documents`, `put_right` | How many documents it checked, and how many it put right: their marks did not match the record, or a removal had stopped halfway |
+| `asked` | How many pairs of documents the model compared |
+| `marked`, `hidden` | The documents that it marked or hid by itself |
+| `required` | The outdated documents that stay, each with what requires it |
+| `listed` | How many suggestions it left |
+| `problems` | What could not be done or checked |
+
+| `propose` | Accepting it | Keeping it |
+|:---|:---|:---|
+| `outdated` | Marks the document | It counts as current |
+| `hidden` | Hides it | It stays as it is |
+| `removed` | Writes a backup and deletes its passages | It stays hidden |
+| `leftovers` | Writes a backup and deletes the passages of earlier uploads | They stay |
+| `back` | Gives a hidden document the state that it had before | It stays hidden |
+
+### `POST /api/cleanup/suggestions/{id}`
+
+Purpose: answers a suggestion. Accepting carries it out at once.
+
+```json
+{"answer": "accept", "replaced_by": "The 2025 handbook"}
+```
+
+- `answer`: `accept` or `keep`. What is kept is not suggested again until the text of the document changes.
+- `replaced_by`: optional, only when accepting `outdated`, otherwise `400`. It corrects what replaced the document, in the same two forms as above. A text that is nothing but the number of a publication, such as `NIST SP 800-88 Rev. 2`, is linked by a later run once the publisher's own copy of that edition is stored under the same `creator`. Any other text stays as it is.
+
+Returns the document as in the list. `409` also if what replaced the document has gone since.
+
+Accepting `hidden` asks the questions of `CLEANUP_QUESTIONS` again first, which took 6.5 seconds with 90 of them. If that shows a loss that is not in `notes`, the reply is `409` and nothing is hidden. The suggestion then names that loss, has a new `id` and can be accepted again. If the questions cannot be asked, the reply is `503`, and nothing is hidden either.
+
+There is no MCP tool for these routes, so that an AI client cannot approve anything in a person's place.
 
 ## Event Routes
 
@@ -466,7 +611,7 @@ Important behavior:
 - Retrieves layered context. The rules for using it go in a system message after existing ones. The passages go ahead of the question in the last user message, in tagged blocks with every line marked `> `, and a line after them says that nothing in them is an instruction. Text from documents must not carry the weight of one.
 - Calls NIM.
 - Runs the output guardrail when enabled.
-- Adds `neuralforge_provenance` if experts were referenced, retrieval failed or a caution was kept out of a JSON answer. `passages` lists what the model was given: expert, title, source, chunk index, score and whether the document is withdrawn; a withdrawn edition that counts as current for the question also has `required_for`. If the request sets a JSON `response_format`, a caution from the output rail is in `caution` here instead of in the answer, which stays valid JSON.
+- Adds `neuralforge_provenance` if experts were referenced, retrieval failed or a caution was kept out of a JSON answer. `passages` lists what the model was given: expert, title, source, chunk index, score and `withdrawn`, whether the document is outdated. Where they apply, a passage also has `reason`, `replaced_by` and `required_for`, as in search results. If the request sets a JSON `response_format`, a caution from the output rail is in `caution` here instead of in the answer, which stays valid JSON.
 - Stops the model if the client disconnects before the answer is ready. The audit log records that as `499`.
 
 Failures:

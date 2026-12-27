@@ -108,6 +108,14 @@
     }
 
     // --- Search ---
+
+    /** What a person should know about a passage of an outdated document, or an empty string. */
+    function standing(r) {
+        if (r.required_for) return `Outdated, but still required for ${r.required_for}`;
+        if (!r.withdrawn) return "";
+        return r.replaced_by ? `Outdated, replaced by ${r.replaced_by}` : "Outdated";
+    }
+
     async function doSearch() {
         const q = document.getElementById("search-input").value.trim();
         if (!q) return;
@@ -130,6 +138,7 @@
             <div class="result-item">
                 <span class="result-expert">${escapeHtml(r.expert || "unknown")}</span>
                 <span class="result-score">similarity: ${(r.score || 0).toFixed(3)}</span>
+                <div class="result-standing">${escapeHtml(standing(r))}</div>
                 <div class="result-text">${escapeHtml((r.text || "").substring(0, 300))}</div>
             </div>
         `).join("");
@@ -146,6 +155,9 @@
     document.getElementById("search-input").addEventListener("keydown", (e) => {
         if (e.key === "Enter") doSearch();
     });
+
+    // Passages were removed or brought back, see cleanup.js.
+    document.addEventListener("library-changed", loadDashboard);
 
     // --- SSE for live updates ---
     function connectSSE() {
