@@ -26,3 +26,9 @@ def test_scraper_user_agent_names_the_package_version():
 def test_the_release_badge_of_the_readme_shows_it():
     badge = Path(__file__).resolve().parents[1] / "docs" / "badges" / "release.svg"
     assert f">v{forge.__version__}<" in badge.read_text()
+
+
+def test_the_status_note_of_the_readme_names_it():
+    readme = Path(__file__).resolve().parents[1] / "README.md"
+    note, = [line for line in readme.read_text().splitlines() if line.startswith("> **Status:")]
+    assert f"version {forge.__version__} " in note

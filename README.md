@@ -21,7 +21,7 @@
 [![Latest release](docs/badges/release.svg)](https://github.com/NathanMaine/neuralforge/releases)
 [![Python 3.12](docs/badges/python.svg)](docs/SETUP_WITHOUT_GPU.md#what-you-need)
 [![License: Apache 2.0](docs/badges/license.svg)](LICENSE)
-[![Status: active development](docs/badges/status.svg)](#status-and-known-limitations)
+[![Status: working software, before 1.0](docs/badges/status.svg)](#status-and-known-limitations)
 
 </div>
 
@@ -36,7 +36,7 @@
 
 </div>
 
-> **Status: active development / reference architecture.** Ingestion, retrieval, chat, guardrails and expert discovery have been run end to end on a laptop with a CPU-only Triton and Ollama standing in for NIM ([setup](docs/SETUP_WITHOUT_GPU.md)). On an NVIDIA DGX Spark, ingestion, retrieval, chat and guardrails have been run with Triton on the GPU, cuGraph installed and the bundled NIM container serving Llama 3.1 8B. x86 hosts have not been tried. See [Status and Known Limitations](#status-and-known-limitations).
+> **Status: working software, version 0.2.0 (before 1.0).** Ingestion, retrieval, chat, guardrails and expert discovery have been run end to end on a laptop with a CPU-only Triton and Ollama standing in for NIM ([setup](docs/SETUP_WITHOUT_GPU.md)). On an NVIDIA DGX Spark, ingestion, retrieval, chat and guardrails have been run with Triton on the GPU, cuGraph installed and the bundled NIM container serving Llama 3.1 8B. It is not production-ready: on the 60-question evaluation set, 37 and 39 answers were fully correct in two runs, access is one shared key without users or roles, the API runs as a single process, the data clean-up has not been run on the DGX Spark, and x86 hosts have not been tried. See [Status and Known Limitations](#status-and-known-limitations).
 
 ## What It Does
 
@@ -770,7 +770,7 @@ Ingested content is scrubbed of the same PII patterns before it is stored.
 - **NIM tested on one machine:** the default NIM, `llama-3.1-8b-instruct:2.2.0`, has run on a DGX Spark with `NIM_KVCACHE_PERCENT=0.30`. The smoke test passed and questions about ingested documents were answered. Not tried: x86 hosts and discrete GPUs, the default memory setting, other NIM models, a first start that downloads the model during `docker compose up`, and the discovery job. On the same Spark, cuGraph's PageRank and community results matched networkx on an example graph.
 - **Off-topic questions:** on the one tried, the default 8B model said the context did not cover it and then answered from general knowledge. `GUARDRAILS_TOPIC` is meant to refuse such questions; it has not been tried with this model.
 - **Answer quality needs tuning:** on the 60-question [evaluation set](docs/EVALUATION.md), 37 and 39 answers were fully correct and 9 were wrong in two runs. The simplest setup, the 20 nearest passages and one prompt, got 32 and 33 correct, so the platform's own ranking and layers add only a little. Questions that name a control number were the weak spot. Looking the number up raised the correct answers from 4 and 5 to 27 and 29, on 30 such questions. A superseded document can still win over a current one until it is marked as [outdated](#data-clean-up).
-- **Data clean-up is new:** it has been tried on copies of one library, 76 documents that are nearly all public US government publications. The rules read NIST SP, FIPS and DoD numbers, FAR and DFARS clauses, and versions in file names. Other documents depend on the chat model's suggestions and on you.
+- **Data clean-up is new:** it has been tried on copies of one library, 76 documents that are nearly all public US government publications. The rules read NIST SP, FIPS and DoD numbers, FAR and DFARS clauses, and versions in file names. Other documents depend on the chat model's suggestions and on you. It has not been run on the DGX Spark.
 - **Documents can try to steer answers:** retrieved text is marked as quoted and the model is told not to follow it. That stops most planted instructions, [not all](docs/EVALUATION.md#instructions-planted-in-documents).
 - **No reranking:** results are ordered by embedding similarity and keyword match, with no reranker model.
 - **Topic rankings need links:** ingestion does not create concept nodes or expert-to-concept edges.
@@ -779,7 +779,7 @@ Ingested content is scrubbed of the same PII patterns before it is stored.
 - **Single process:** the graph store and scheduler live in memory, so run one API worker.
 - **Access control is one shared key,** with no users or roles.
 
-This is a single-author reference platform, not a turnkey product. Issues and PRs welcome.
+This is working software by a single author. It is not production-ready and not a turnkey product. Issues and PRs welcome.
 
 ## Project Structure
 
