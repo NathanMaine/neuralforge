@@ -1,6 +1,6 @@
 # Data clean-up: three stages for outdated documents
 
-**Status:** all three stages are built in NeuralForge. They are also built in a fork of it that syncs a folder, where the review is still open. Version 1.14, 2026-12-27.
+**Status:** all three stages are built in NeuralForge. They are also built in a fork of it that syncs a folder, reviewed there and on its main branch since 2026-12-28. Version 1.14, 2026-12-27.
 
 This is the design: what the clean-up does, why, and how to build it into another platform. How to use it in NeuralForge is in the [README](../README.md#data-clean-up), and its routes are in the [API contract](CURRENT_API_CONTRACT.md#data-clean-up-routes).
 
