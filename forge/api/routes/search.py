@@ -59,7 +59,7 @@ def rank_by_keywords(hits: list[dict], query: str) -> list[dict]:
     if not hits or not keywords:
         return hits
     try:
-        from rank_bm25 import BM25Okapi
+        from rank_bm25 import BM25Okapi  # type: ignore[import-untyped]
     except ImportError:
         return hits
     words = [re.findall(r"\w+", hit.get("text", "").lower()) for hit in hits]

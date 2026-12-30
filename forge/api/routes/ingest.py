@@ -6,7 +6,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 _PDF_READER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pdf-reader")
 
 # Auto-capture state
-_auto_capture_stats = {
+_auto_capture_stats: dict[str, Any] = {
     "enabled": False,
     "messages_captured": 0,
     "last_capture": None,

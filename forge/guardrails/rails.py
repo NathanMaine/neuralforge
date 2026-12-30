@@ -39,7 +39,7 @@ except ModuleNotFoundError as exc:
 else:
     # A version without these fails loudly rather than running unguarded.
     from nemoguardrails import RailsConfig, LLMRails  # type: ignore[import-untyped]
-    from nemoguardrails.rails.llm.options import RailStatus, RailType
+    from nemoguardrails.rails.llm.options import RailStatus, RailType  # type: ignore[import-untyped]
 
     HAS_GUARDRAILS = True
 

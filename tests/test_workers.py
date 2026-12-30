@@ -13,7 +13,6 @@ from forge.workers.scheduler import (
     stop_scheduler,
     is_running,
     get_jobs,
-    _scheduler,
 )
 from forge.workers.discovery_worker import run_discovery
 from forge.workers.scrape_worker import run_scrape
@@ -65,7 +64,7 @@ class TestScheduler:
         # Reset the singleton
         sched_module._scheduler = None
 
-        scheduler = start_scheduler()
+        assert start_scheduler() is mock_instance
 
         mock_instance.add_job.assert_called()
         mock_instance.start.assert_called_once()
@@ -93,7 +92,7 @@ class TestScheduler:
         MockScheduler.return_value = mock_instance
         sched_module._scheduler = mock_instance
 
-        scheduler = start_scheduler()
+        assert start_scheduler() is mock_instance
 
         # Should not add jobs or start again
         mock_instance.add_job.assert_not_called()

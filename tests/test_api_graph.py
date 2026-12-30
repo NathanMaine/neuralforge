@@ -4,8 +4,7 @@ from unittest.mock import patch, MagicMock
 from fastapi.testclient import TestClient
 
 from forge.graph.models import (
-    Node, Edge, NodeType, EdgeType, EdgeSource,
-    GraphStats, TraversalResult, Contradiction, ExpertRanking,
+    Node, Edge, NodeType, EdgeType, GraphStats, TraversalResult, ExpertRanking,
 )
 
 

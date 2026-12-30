@@ -14,7 +14,6 @@ from collections import Counter
 from collections.abc import Iterator
 from typing import Optional
 
-from forge.core.utils import content_hash, now_iso
 from forge.graph.models import EdgeSource, EdgeType
 from forge.ingest.chunker import chunk_text
 from forge.ingest.pii_scrubber import scrub_pii

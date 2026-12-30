@@ -3,7 +3,6 @@ import json
 
 import httpx
 import pytest
-import pytest_asyncio
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 from forge.core import triton_client

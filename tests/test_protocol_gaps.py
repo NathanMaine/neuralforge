@@ -1,6 +1,6 @@
 """Requests that follow the OpenAI and MCP protocols are honoured, or the gap is stated."""
 import json
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest

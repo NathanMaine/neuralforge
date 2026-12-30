@@ -140,7 +140,7 @@ class TestLifespan:
         """When bootstrap_graph returns skipped=False, graph_store.save is called."""
         with patch("forge.api.main.GraphStore") as mock_store_cls, \
              patch("forge.api.main.GraphEngine") as mock_engine_cls, \
-             patch("forge.api.main.bootstrap_graph", return_value={"skipped": False}) as mock_bootstrap, \
+             patch("forge.api.main.bootstrap_graph", return_value={"skipped": False}), \
              patch("forge.api.main.GuardrailsEngine"), \
              patch("forge.api.main.start_scheduler"), \
              patch("forge.api.main.stop_scheduler"):

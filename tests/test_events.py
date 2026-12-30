@@ -194,7 +194,7 @@ class TestEventStreamGenerator:
 
         gen = _event_stream(queue)
         chunk = await gen.__anext__()
-        data_line = [l for l in chunk.split("\n") if l.startswith("data: ")][0]
+        data_line = [line for line in chunk.split("\n") if line.startswith("data: ")][0]
         payload = json.loads(data_line[6:])
         assert payload["a"] == 1
         assert payload["b"] == "two"

@@ -1,7 +1,6 @@
 """Comprehensive tests for forge.config — 40+ tests covering all config values."""
 import asyncio
 import importlib
-import os
 from unittest.mock import MagicMock
 
 import pytest

@@ -3,7 +3,7 @@
 Covers all layers, budget allocation, compression on/off, expert filter,
 empty results, graph integration, and edge cases.
 """
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 

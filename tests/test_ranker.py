@@ -1,5 +1,4 @@
 """Tests for token estimation and budget allocation -- 10+ tests."""
-import pytest
 
 from forge.layers.ranker import (
     allocate_budget,

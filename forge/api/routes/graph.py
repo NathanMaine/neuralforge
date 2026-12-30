@@ -1,7 +1,7 @@
 """Graph REST API -- full CRUD + cuGraph-powered queries."""
 import logging
 from contextlib import contextmanager
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -182,7 +182,7 @@ async def create_edge(req: CreateEdgeRequest):
 async def update_edge(edge_id: str, req: UpdateEdgeRequest):
     """Update edge fields."""
     engine = _get_engine()
-    fields = {}
+    fields: dict[str, Any] = {}
     if req.weight is not None:
         fields["weight"] = req.weight
     if req.confidence is not None:

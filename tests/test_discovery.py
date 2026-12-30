@@ -3,7 +3,7 @@
 NIM and Qdrant are replaced; the graph store is real.
 """
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 from forge.core import qdrant_client
 from forge.core.errors import BackendUnavailable

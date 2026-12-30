@@ -4,13 +4,11 @@ All tests mock NeMo Guardrails so they run without the nemoguardrails
 package installed.  Covers enabled/disabled modes, input/output checking
 and masking in chat.
 """
-import re
 from unittest.mock import patch
 
 import pytest
 
-from forge.guardrails.rails import GuardrailsEngine, HAS_GUARDRAILS
-from forge.guardrails import actions
+from forge.guardrails.rails import GuardrailsEngine
 
 
 # ===================================================================

@@ -1,5 +1,4 @@
 """Tests for forge.api.routes.proxy -- OpenAI-compatible proxy with auto-RAG."""
-import json
 import pytest
 from unittest.mock import patch, MagicMock, AsyncMock
 from fastapi.testclient import TestClient
@@ -132,6 +131,8 @@ class TestChatCompletions:
                 ],
             })
         assert resp.status_code == 200
+        assert "You are helpful" in "\n".join(
+            m["content"] for m in mock_nim.call_args.args[0] if m["role"] == "system")
 
     def test_no_user_message_passthrough(self, client):
         with patch("forge.core.nim_client.chat_completion", new_callable=AsyncMock, return_value=_nim_response()):
@@ -155,6 +156,7 @@ class TestContextInjection:
                 "messages": [{"role": "user", "content": "Who is Alice?"}],
             })
         assert resp.status_code == 200
+        assert "some context" in "\n".join(m["content"] for m in mock_nim.call_args.args[0])
         # Check provenance was added
         data = resp.json()
         assert "neuralforge_provenance" in data
@@ -327,9 +329,10 @@ class TestErrorHandling:
                 "max_tokens": 500,
             })
         assert resp.status_code == 200
+        assert mock_nim.call_args.kwargs["max_tokens"] == 500
 
     def test_temperature_forwarded(self, client):
-        with patch("forge.core.nim_client.chat_completion", new_callable=AsyncMock, return_value=_nim_response()), \
+        with patch("forge.core.nim_client.chat_completion", new_callable=AsyncMock, return_value=_nim_response()) as mock_nim, \
              patch("forge.layers.engine.get_context", new_callable=AsyncMock, return_value=LayeredContext(query="x")), \
              patch("forge.core.embeddings.get_embedding", new_callable=AsyncMock, return_value=[0.1]*768), \
              patch("forge.core.qdrant_client.search_vectors", return_value=[]):
@@ -338,6 +341,7 @@ class TestErrorHandling:
                 "temperature": 0.2,
             })
         assert resp.status_code == 200
+        assert mock_nim.call_args.kwargs["temperature"] == 0.2
 
     def test_malformed_result_does_not_crash(self, client):
         """When NIM returns a response without choices, output rail is skipped."""
@@ -446,7 +450,7 @@ class TestStreamingError:
         """When streaming raises before any output, the caller gets an error status."""
         async def erroring_stream(*args, **kwargs):
             raise RuntimeError("NIM connection failed")
-            yield  # noqa: unreachable -- required to make this function a generator
+            yield  # never reached: required to make this function a generator
 
         with patch("forge.core.nim_client.stream_completion", return_value=erroring_stream()):
             resp = client.post(

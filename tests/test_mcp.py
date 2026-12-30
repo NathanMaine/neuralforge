@@ -4,7 +4,7 @@ import pytest
 from unittest.mock import patch, MagicMock, AsyncMock
 from fastapi.testclient import TestClient
 
-from forge.mcp.server import handle_request, handle_batch, PARSE_ERROR, METHOD_NOT_FOUND
+from forge.mcp.server import handle_request, handle_batch, METHOD_NOT_FOUND
 
 
 # --- Server handler tests ---

@@ -6,7 +6,7 @@ clean-up (weekly at 3 AM) as background jobs.
 import logging
 from typing import Optional
 
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.schedulers.asyncio import AsyncIOScheduler  # type: ignore[import-untyped]
 
 from forge import config
 from forge.config import DISCOVERY_INTERVAL_HOURS

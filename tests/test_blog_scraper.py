@@ -2,8 +2,6 @@
 
 All HTTP requests and trafilatura calls are mocked.
 """
-import json
-import os
 from pathlib import Path
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch

@@ -8,7 +8,6 @@ import csv
 import errno
 import html
 import importlib.util
-import io
 import itertools
 import json
 import logging

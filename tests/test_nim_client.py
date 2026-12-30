@@ -1,6 +1,5 @@
 """Tests for forge.core.nim_client -- 25 tests covering chat, JSON classification, streaming."""
 
-import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx

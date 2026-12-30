@@ -4,6 +4,7 @@ Scans Qdrant for existing creators and builds expert nodes plus
 a set of common concept nodes so the graph is ready for discovery.
 """
 import logging
+from typing import Any
 
 from forge.core import qdrant_client
 from forge.graph.engine import GraphEngine
@@ -54,7 +55,7 @@ def bootstrap_graph(engine: GraphEngine) -> dict:
         ``skipped`` (bool -- True if graph was non-empty), and
         ``expert_names`` list.
     """
-    result = {
+    result: dict[str, Any] = {
         "experts_created": 0,
         "concepts_created": 0,
         "skipped": False,

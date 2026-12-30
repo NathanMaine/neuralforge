@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Optional
 
 import numpy as np
-import pandas as pd
+import pandas as pd  # type: ignore[import-untyped]
 
 from forge.graph.models import (
     Edge,

@@ -9,7 +9,7 @@ from collections import deque
 from datetime import datetime
 from typing import Optional
 
-import networkx as nx
+import networkx as nx  # type: ignore[import-untyped]
 
 from forge.graph.models import (
     Contradiction,
@@ -32,8 +32,8 @@ _DAMPING = 0.85
 def _can_use_cugraph() -> bool:
     """Run cuGraph once: it imports on a machine whose GPU it cannot use."""
     try:
-        import cudf
-        import cugraph
+        import cudf  # type: ignore[import-not-found]
+        import cugraph  # type: ignore[import-not-found]
 
         graph = cugraph.Graph(directed=True)
         graph.from_cudf_edgelist(cudf.DataFrame({"src": ["a"], "dst": ["b"]}),

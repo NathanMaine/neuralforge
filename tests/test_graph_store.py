@@ -1,7 +1,5 @@
 """Comprehensive tests for forge.graph.store — 40+ tests for CRUD, temporal filtering,
 and Parquet persistence round-trip."""
-import json
-import os
 from unittest.mock import patch
 from datetime import datetime, timedelta
 
@@ -51,7 +49,7 @@ class TestStoreInit:
 
     def test_creates_data_dir(self, tmp_path):
         sub = tmp_path / "nested" / "graph"
-        store = GraphStore(data_dir=str(sub))
+        GraphStore(data_dir=str(sub))
         assert sub.exists()
 
     def test_empty_dataframes(self, store):
@@ -457,7 +455,7 @@ class TestGraphStats:
         n1 = store.add_node("A", NodeType.concept)
         n2 = store.add_node("B", NodeType.concept)
         e1 = store.add_edge(n1.id, n2.id, EdgeType.related_to)
-        e2 = store.add_edge(n1.id, n2.id, EdgeType.depends_on)
+        store.add_edge(n1.id, n2.id, EdgeType.depends_on)
         store.expire_edge(e1.id)
         stats = store.get_stats()
         assert stats.active_edges == 1

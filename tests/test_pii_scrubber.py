@@ -2,7 +2,6 @@
 
 import tracemalloc
 
-import pytest
 
 from forge.ingest.pii_scrubber import scrub_pii, PII_PATTERNS
 
