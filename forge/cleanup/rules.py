@@ -20,7 +20,7 @@ from forge.cleanup.library import Document
 from forge.cleanup.publications import COVER, DRAFT, Publication, named, plain_dashes, predecessor
 from forge.cleanup.record import Decision, Replacement
 from forge.cleanup.suggestions import Suggestion, is_open, names_the_replacement
-from forge.ingest.document_loader import is_withdrawn
+from forge.ingest.document_loader import is_withdrawn, notice_sentence
 
 
 def _around(text: str, start: int, end: int, margin: int = 40) -> str:
@@ -77,8 +77,6 @@ def suggest(document: Document, propose, found_by: str, evidence: str, evidence_
 # What documents say
 # ---------------------------------------------------------------------------
 
-_NOTE = re.compile(r"Withdrawal Note (.{1,500}?) Superseding Publication\(s\)")
-_SAYS_WITHDRAWN = re.compile(r"([^.]{0,200}has been withdrawn[^.]{0,200})")
 _SUCCESSOR = re.compile(
     r"(?:superseded by the following publication\(s\):|draft document is followed by: Status Final)"
     r" Series/Number (.{1,200})")
@@ -92,9 +90,8 @@ def _withdrawal_notice(stored: _Library) -> Iterator[Suggestion]:
             continue
         successor = _SUCCESSOR.search(text)
         publication, _, _ = next(named(successor[1]) if successor else iter(()), (None, 0, 0))
-        note = _NOTE.search(text) or _SAYS_WITHDRAWN.search(text)
         yield outdated(
-            document, "withdrawal notice", note[1].strip() if note else "", document,
+            document, "withdrawal notice", notice_sentence(text), document,
             reason="withdrawn", certain=True,
             replaced_by=stored.replacement(publication, document) if publication else None)
 

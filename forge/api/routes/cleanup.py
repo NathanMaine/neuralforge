@@ -75,6 +75,7 @@ def _shown(decision: Decision, document: Optional[Document] = None) -> dict:
         "evidence_from": decision.evidence_from,
         "backup": decision.backup,
         "also_at": list(decision.also_at),
+        **(library.went_by(document, decision) if document else {}),
     }
 
 

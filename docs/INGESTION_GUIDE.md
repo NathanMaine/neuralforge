@@ -111,7 +111,18 @@ Retrying is safe: point IDs come from the content, so a repeat overwrites instea
 
 ## PII masking
 
-Email addresses, US phone numbers, social security numbers, card numbers and IP addresses are replaced with `[REDACTED]` in text, titles and file names before anything is stored. Web page addresses are kept as they are, so a source can still be opened. These are pattern matches. Names, street addresses and other identifying text are not removed.
+Email addresses, phone numbers, social security numbers, card numbers and IP addresses are replaced with `[REDACTED]` in text, titles and file names before anything is stored. What counts:
+
+| Kind | Masked | Not masked |
+| --- | --- | --- |
+| Social security number | `123-45-6789`; nine digits after the label `SSN` or `social security number`, also as in `"ssn": "…"` or `SSN,…` | Nine digits on their own, or further from the label |
+| Phone | US numbers; numbers written with `+` and a country code: in groups (10 to 15 digits, split by spaces, hyphens, dashes, slashes, or two dots or more) or run together (10 to 13 digits). A row of numbers that starts with `+` can look the same. A number with a single dot in it, or a first group of nine digits or more before a gap, is not caught | Numbers of other countries without the `+` |
+| Card | 16 digits; 15 digits that start with 34 or 37 and pass the card checksum | Other lengths |
+| IP address | IPv4; IPv6 with three groups or more, one of them of three characters or more | Short forms such as `::1` or `fe80::1`, and network prefixes such as `2001:db8::/32` |
+
+A creator name that would be masked is refused (`422`), on upload, scraping, sources and capture: it names the expert, and two masked names could become one. A name that documents, a clean-up decision or a configured source have already stays usable. Web page addresses are kept as they are, so a source can still be opened. These are pattern matches. Names, street addresses and other identifying text are not removed.
+
+When a new version of NeuralForge masks more than the one before, a document that holds such data gets new passage IDs on its next upload. Upload it with `replace=true`, so that the old passages do not stay beside the new ones. A text that the clean-up removed earlier is no longer recognized as the same one.
 
 ## Chunking and embedding
 

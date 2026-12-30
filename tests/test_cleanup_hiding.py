@@ -1024,3 +1024,17 @@ def test_an_unreadable_record_hides_nothing(api, database, policy):
     from tests.cleanup_api import run_ends
     run_ends()
     assert database.copy() == before
+
+
+def test_a_person_who_edits_a_mark_made_from_the_notice_keeps_it_from_being_hidden(api, known):
+    """It was marked by hand from then on, whatever the upload had gone by."""
+    notice = withdrawn("NIST SP 800-999") + " Keep receipts of trips."
+    upload(api, notice, "guide.txt", title="Old Guide")
+    upload(api, "The travel desk says keep receipts of trips.", "new.txt")
+    change(api, "guide.txt", replaced_by={"creator": "HR", "source": "new.txt"})
+    known(("Do I keep receipts of trips?", "keep receipts"))
+
+    report = run(api)
+
+    assert listed(api)["guide.txt"]["state"] == "outdated"
+    assert "It was marked by hand, so it is not hidden without asking." in suggested(report)["guide.txt"]["notes"]

@@ -308,6 +308,17 @@ class TestTheList:
         assert (rev_2["state"], rev_2["reason"], rev_2["required_for"], rev_2["decided_by"]) == (
             "outdated", "withdrawn", "CMMC Level 2", "upload")
 
+    def test_a_mark_made_from_the_notice_says_what_it_went_by(self, api):
+        upload(api, REV_2, "rev2.txt", creator="NIST", title="SP 800-171 Rev. 2")
+        upload(api, OLD)
+        change(api, state="outdated")
+        found = listed(api)
+        rev_2 = found["rev2.txt"]
+        assert (rev_2["decided_by"], rev_2["found_by"], rev_2["evidence_from"]) == (
+            "upload", "withdrawal notice", "SP 800-171 Rev. 2")
+        assert "has been withdrawn" in rev_2["evidence"]
+        assert (found["old.txt"]["found_by"], found["old.txt"]["evidence"]) == ("", "")  # marked by a person
+
     def test_removed_documents_are_in_it(self, api):
         decided("removed", title="Old Policy")
         entry = listed(api)["old.txt"]

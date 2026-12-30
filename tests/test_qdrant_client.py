@@ -505,3 +505,11 @@ class TestUpsertCreatesMissingCollection:
             mock_put.return_value = _mock_response({"status": "ok"})
             upsert_points(_points(1))
         assert mock_put.call_args.kwargs["params"] == {"wait": "true"}
+
+
+def test_no_creator_is_known_before_anything_is_stored():
+    """The collection is made on the first write, so a new install answers 404."""
+    from forge.core.qdrant_client import has_creator
+
+    with patch("forge.core.qdrant_client._post", return_value=MagicMock(status_code=404)):
+        assert has_creator("team@example.com") is False

@@ -61,6 +61,16 @@ def is_withdrawn(text: str) -> bool:
     return _NOTICE.match(opening) is not None and "has been withdrawn" in opening
 
 
+_NOTE = re.compile(r"Withdrawal Note (.{1,500}?) Superseding Publication\(s\)")
+_SAYS_WITHDRAWN = re.compile(r"([^.]{0,200}has been withdrawn[^.]{0,200})")
+
+
+def notice_sentence(opening: str) -> str:
+    """What a withdrawal notice says about it: its note, or the sentence with "has been withdrawn"."""
+    note = _NOTE.search(opening) or _SAYS_WITHDRAWN.search(opening)
+    return note[1].strip() if note else ""
+
+
 def _read_part(archive, name: str) -> str:
     # A small zip can expand to gigabytes and can lie about its size, so read
     # no further than the limit. zipfile can only bound deflate while unpacking.

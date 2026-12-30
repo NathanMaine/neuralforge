@@ -279,7 +279,7 @@ changes = engine.find_changes_since("2025-01-01", topic="LoRA")
 
 - **Knowledge evolution** -- "What was the consensus on quantization in 2023?"
 - **Change tracking** -- "What new relationships were discovered this month?"
-- **Supersession** -- when a new paper supersedes an old one, the old edge gets a `valid_to`
+- **Ending a relationship** -- the MCP tool `expire_edge` sets `valid_to` on an edge that no longer holds. Nothing does that by itself: a newer document does not end the relationships of the one it replaces
 
 ---
 

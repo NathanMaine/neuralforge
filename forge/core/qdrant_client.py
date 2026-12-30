@@ -127,6 +127,26 @@ def get_status() -> str:
     return "yellow"
 
 
+def has_creator(creator: str) -> bool:
+    """Whether any passage is stored under this name.
+
+    Raises
+    ------
+    BackendUnavailable
+        If Qdrant cannot be reached.
+    """
+    body = {"filter": {"must": [{"key": "creator", "match": {"value": creator}}]}, "exact": True}
+    try:
+        resp = _post(f"/collections/{QDRANT_COLLECTION}/points/count", json=body)
+        if resp.status_code == 404:  # nothing stored yet
+            return False
+        resp.raise_for_status()
+        return resp.json()["result"]["count"] > 0
+    except Exception as exc:
+        logger.warning("Failed to look up a creator: %s", type(exc).__name__)
+        raise BackendUnavailable("vector database") from exc
+
+
 def count_chunks_for_expert(creator: str) -> int:
     """Count how many points belong to a specific expert/creator.
 

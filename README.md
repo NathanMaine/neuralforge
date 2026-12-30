@@ -46,7 +46,7 @@ NeuralForge stores your documents and blogs as passages attributed to the creato
 |:---|:---|
 | Your data stays on your hardware | With `NIM_URL` pointing at your own server, embeddings, search, the graph and the model run on your machines. Usage reporting by NeMo Guardrails and Qdrant is turned off. The app fetches web pages only when it scrapes your blogs, including pages their sitemaps and feeds link to on other hosts. |
 | Attribution | Every passage carries its creator, and chat responses list the creators of the passages retrieved for the question. |
-| Personal data masked before storage | Email, US phone, dashed SSN, 16-digit card and IPv4 patterns in ingested text are replaced with `[REDACTED]`. |
+| Personal data masked before storage | Email, phone, SSN, card and IP address patterns in ingested text are replaced with `[REDACTED]`. A new creator name that looks like personal data is refused. |
 | Guardrails on the chat endpoint | NeMo Guardrails judges the latest user message, and adds a caution when it spots an unknown person credited in forms such as "According to X" or "X Y argues". |
 | Disagreements between experts | A scheduled job samples expert pairs, compares their closest sampled passages and has the model label them. |
 | Knowledge that changes over time | Every relationship has `valid_from` and `valid_to`. |
@@ -280,7 +280,7 @@ Each screen below is from the recorded run. The data is fictional and the model 
 
 ![Three uploads and their responses](docs/demo/screenshots/02-ingest.png)
 
-**In:** a file and the name of who wrote it. **Guarantee:** in document text, titles, file names and the audit log, email addresses, US-format phone numbers, dashed SSNs, 16-digit card numbers and most IPv4 addresses are masked before anything is embedded or stored. Creator names, source URLs, IPv6, other number formats, names and street addresses are not, and the audit log keeps the address each request came from. **Out:** how many passages were cut, stored and failed, and what was masked.
+**In:** a file and the name of who wrote it. **Guarantee:** in document text, titles, file names and the audit log, email addresses, phone numbers (US, or written with a `+`), dashed or labelled SSNs, 16-digit and American Express card numbers and IP addresses are masked before anything is embedded or stored ([what counts](docs/INGESTION_GUIDE.md#pii-masking)). A new creator name that looks like personal data is refused. Source URLs, other number formats, names and street addresses are not masked, and the audit log keeps the address each request came from. **Out:** how many passages were cut, stored and failed, and what was masked.
 
 ### 3. Dashboard
 
@@ -749,7 +749,7 @@ With RAPIDS cuGraph and a GPU it can use, PageRank and community detection run o
 
 Requests to `/v1/chat/completions` pass through NeMo Guardrails:
 
-- **PII masking** of user, assistant and tool messages, tool-call arguments included, before the model sees them (email, US phone, dashed SSN, 16-digit card and IPv4 patterns).
+- **PII masking** of user, assistant and tool messages, tool-call arguments included, before the model sees them (the same patterns as at ingestion).
 - **Input check:** the model judges whether the message tries to override its instructions or asks for serious harm. Set `GUARDRAILS_TOPIC` to also refuse off-topic questions.
 - **Attribution check:** if the answer credits someone the graph does not contain, in a form such as "According to X" or "X Y argues", a caution is appended.
 

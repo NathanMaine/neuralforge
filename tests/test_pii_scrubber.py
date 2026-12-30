@@ -1,6 +1,9 @@
 """Comprehensive tests for forge.ingest.pii_scrubber — 25+ tests."""
 
+import time
 import tracemalloc
+
+import pytest
 
 
 from forge.ingest.pii_scrubber import scrub_pii, PII_PATTERNS
@@ -246,3 +249,150 @@ def test_a_long_chain_of_addresses_does_not_eat_memory():
     assert counts["email"] == 1
     assert "example" not in scrubbed
     assert peak < 6 * len(text)
+
+
+class TestFormsBeyondTheFixedShapes:
+    """Each needs more than its shape to count: a label, a parse, a checksum or a plus sign. All values are made up."""
+
+    @pytest.mark.parametrize(("text", "masked"), [
+        ("SSN: 123456789 on file", "SSN: [REDACTED] on file"),
+        ("Social Security Number 123 45 6789.", "Social Security Number [REDACTED]."),
+        ("social security no. is 123456789", "social security no. is [REDACTED]"),
+        ("Server at 2001:db8::ff00:42:8329 replied", "Server at [REDACTED] replied"),
+        ("Link local fe80::1ff:fe23:4567:890a.", "Link local [REDACTED]."),
+        ("Mapped ::ffff:10.1.2.3 here", "Mapped [REDACTED] here"),
+        ("Call +44 20 7946 0958 today", "Call [REDACTED] today"),
+        ("Call +33-1-23-45-67-89.", "Call [REDACTED]."),
+        ("Amex 3782 822463 10005 expired", "Amex [REDACTED] expired"),
+        ("Amex 371449635398431", "Amex [REDACTED]"),
+    ])
+    def test_it_is_masked(self, text, masked):
+        assert scrub_pii(text)[0] == masked
+
+    @pytest.mark.parametrize("text", [
+        "Part 123456789 is in stock",                  # nine digits without the label
+        "The SSN field holds 12 characters",
+        "Meet at 12:30:45 sharp",
+        "MAC aa:bb:cc:dd:ee:ff seen",
+        "impl Add::add for Money",                     # all letters are hex digits, and there is no number
+        "Ratio is 3:1 and std::vector is used",
+        "Write it as 1::2 in the config",              # parses as an address; nobody has one that short
+        "The budget grew by +12000000",                # eight digits
+        "Offset +0200 applies",
+        "Order 378282246310006 shipped",               # fifteen digits that fail the card checksum
+        "Total 123456789012345",
+    ])
+    def test_what_only_looks_like_it_stays(self, text):
+        assert scrub_pii(text) == (text, {})
+
+    def test_each_is_counted_under_its_kind(self):
+        text = "SSN 123456789, +44 20 7946 0958, 2001:db8::1, 3782 822463 10005"
+        assert scrub_pii(text)[1] == {"ssn": 1, "phone": 1, "ip_address": 1, "credit_card": 1}
+
+
+class TestWhatTheNewFormsMustNotBreak:
+    """All values are made up."""
+
+    def test_long_digit_runs_after_a_plus_take_no_time(self):
+        text = ("+" + "7" * 60 + "x ") * 500
+        started = time.perf_counter()
+        scrub_pii(text)
+        assert time.perf_counter() - started < 2
+
+    @pytest.mark.parametrize("text", [
+        "+33 1 23 45 67 89 123-45-6789",
+        "+27 11 555 0100 10.1.2.3",
+        "jane.+447700900123@example.com",
+    ])
+    def test_nothing_of_two_that_run_into_each_other_is_left(self, text):
+        assert scrub_pii(text)[0] == "[REDACTED]"
+
+    @pytest.mark.parametrize(("text", "masked"), [
+        ("+44 20 7946 0958 2025 was the year", "[REDACTED] 2025 was the year"),
+        ("Call +44\u00a020\u00a07946\u00a00958 now", "Call [REDACTED] now"),
+        ("Call +44 20\u20137946\u20130958 now", "Call [REDACTED] now"),
+        ("Call +49 30/9018 2041 now", "Call [REDACTED] now"),
+        ("Call +44 (0)20 7946 0958 now", "Call [REDACTED] now"),
+        ("Call +33.1.23.45.67.89 now", "Call [REDACTED] now"),
+        ("Call +442079460958 now", "Call [REDACTED] now"),
+    ])
+    def test_other_ways_to_write_a_number(self, text, masked):
+        assert scrub_pii(text)[0] == masked
+
+    @pytest.mark.parametrize("text", [
+        "tokens[::100] and data[::256, :] and x[::1000] and a[1::100]",
+        "fe80::/10, 2001:db8::/32, fc00::/7, ff02::1 and 64:ff9b::/96",
+        "2001:db8:abcd::/48",
+        "shift +9.806650000 m/s2",
+        "+3.141592653 V at +48.85837009 north",
+        "about +100 000 000 000 rows",
+        "build +20240115123045 passed",
+        "+2024-01-15 12:00:01 started",
+        "ratio 0.378282246310005",
+        "sha ab378282246310005cd",
+    ])
+    def test_technical_text_stays(self, text):
+        assert scrub_pii(text) == (text, {})
+
+    @pytest.mark.parametrize("text", [
+        "Social Security Number (SSN): 123456789",
+        "SSN (123456789)",
+        "SSN number: 123456789",
+        '"ssn": "123456789"',
+        "ssn = '123456789'",
+        "employee_ssn=123456789",
+        "SSNs: 123456789",
+        "SSN,123456789",
+        "| SSN | 123456789 |",
+    ])
+    def test_a_labelled_number_in_other_dress(self, text):
+        masked, counts = scrub_pii(text)
+        assert (masked, counts) == (text.replace("123456789", "[REDACTED]"), {"ssn": 1})
+
+    @pytest.mark.parametrize(("text", "masked"), [
+        ("IP:2001:db8::ff00:42:8329", "IP:[REDACTED]"),
+        ("src:fe80::1ff:fe23:4567:890a", "src:[REDACTED]"),
+        ("ip6:2001:db8::1", "ip6:[REDACTED]"),
+        ("client 2001:db8::ff00:42:8329: connection refused", "client [REDACTED]: connection refused"),
+        ("host_2001:db8::1", "host_[REDACTED]"),
+        ("on 2001:db8::ff00:42:8329/64", "on [REDACTED]/64"),
+    ])
+    def test_an_address_beside_punctuation(self, text, masked):
+        assert scrub_pii(text)[0] == masked
+
+
+class TestASecondLook:
+    """All values are made up."""
+
+    def test_a_long_log_takes_no_longer_for_each_line_than_a_short_one(self):
+        line = '10.1.2.3 - - [30/Dec/2026] "GET /index.html HTTP/1.1" 200 5123 user@example.com\n'
+        text = line * 25_000  # 2 MB
+        started = time.perf_counter()
+        masked, counts = scrub_pii(text)
+        assert time.perf_counter() - started < 3
+        assert counts == {"ip_address": 25_000, "email": 25_000}
+        assert "example" not in masked
+
+    @pytest.mark.parametrize("number", [
+        "+447911 123456", "+4420 7946 0958", "+49301 234567", "+33123 456789", "+919876-543210",
+    ])
+    def test_a_number_with_the_area_written_into_the_country_code(self, number):
+        assert scrub_pii(f"Call {number} now")[0] == "Call [REDACTED] now"
+
+    @pytest.mark.parametrize(("text", "masked"), [
+        ("+44 20 7946 0958 2.5 hours", "[REDACTED] 2.5 hours"),
+        ("+44 20 7946 0958 24.7", "[REDACTED] 24.7"),
+        ("Call (+44) 20 7946 0958 now", "Call ([REDACTED] now"),
+    ])
+    def test_what_stands_around_a_number(self, text, masked):
+        assert scrub_pii(text)[0] == masked
+
+    @pytest.mark.parametrize("text", [
+        "+20240115 123045 started",
+        "+2024/01/15 12:00 started",
+        "key A1B2:C3D4:E5F6:0718:293A:4B5C:6D7E:8F90:1122:3344",
+        "key A1B2:C3D4:E5F6:0718:293A:4B5C:6D7E:8F90:1122",
+        "sha 3f:a9:00:1b:c2:7d:e4:55:9a:0f:31:88:6c:d2:4e:b7:10:aa:5d:93",
+    ])
+    def test_more_that_stays(self, text):
+        assert scrub_pii(text) == (text, {})

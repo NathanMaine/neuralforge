@@ -354,3 +354,70 @@ def test_a_waiting_upload_does_not_keep_its_bytes(client):
 
     assert held, "the upload was not seen waiting"
     assert not any(held)
+
+
+@pytest.fixture
+def sources_of_its_own(monkeypatch, tmp_path):
+    """The source list in a folder of the test, so that a source it adds is not left behind."""
+    from forge.ingest import blog_scraper
+
+    monkeypatch.setattr(blog_scraper, "_SOURCES_PATH", tmp_path / "sources.json")
+    monkeypatch.setattr(blog_scraper, "_OLD_SOURCES_PATH", tmp_path / "old_sources.json")
+
+
+@pytest.mark.parametrize(("path", "sent"), [
+    ("/api/ingest/documents", {"files": {"file": ("a.txt", b"Some text to store.", "text/plain")},
+                               "data": {"creator": "jane@example.com"}}),
+    ("/api/ingest/conversations", {"files": {"file": ("a.txt", b"user: hello there", "text/plain")},
+                                   "data": {"creator": "call 555-867-5309"}}),
+    ("/api/ingest/auto-capture", {"json": {"messages": [{"role": "user", "content": "hi"}],
+                                           "creator": "jane@example.com"}}),
+    ("/api/ingest/blog", {"json": {"url": "https://example.com", "name": "n", "creator": "jane@example.com"}}),
+    ("/api/ingest/sources", {"json": {"url": "https://example.com", "name": "n", "creator": "jane@example.com"}}),
+], ids=["upload", "conversation", "auto-capture", "blog", "source"])
+def test_a_creator_name_that_looks_like_personal_data_is_refused(api, sources_of_its_own, path, sent):
+    """It names the expert and is shown everywhere, so it is refused rather than rewritten into another."""
+    resp = api.post(path, **sent)
+    assert resp.status_code == 422, resp.text
+    assert "personal data" in resp.text and "example.com" not in resp.json()["detail"].__str__()
+
+
+def test_a_creator_the_library_already_has_keeps_working(api):
+    """A library filled before names were checked can still be added to under them."""
+    from forge.api.routes import ingest as routes
+
+    def send(creator, text):
+        return api.post("/api/ingest/documents", data={"creator": creator},
+                        files={"file": ("a.txt", text, "text/plain")})
+
+    with patch.object(routes, "_refuse_personal_creator", AsyncMock()):
+        assert send("team@example.com", b"The first text to store.").status_code == 200
+    assert send("team@example.com", b"A later text to store.").status_code == 200
+    assert send("other@example.com", b"A later text to store.").status_code == 422
+
+
+def test_a_creator_of_a_configured_source_keeps_working(api, sources_of_its_own):
+    from forge.ingest import blog_scraper
+
+    blog_scraper.add_source("https://example.com", "n", "team@example.com", "auto")
+    sent = {"url": "https://example.com/other", "name": "other", "creator": "team@example.com"}
+    assert api.post("/api/ingest/sources", json=sent).status_code == 200
+
+
+def test_an_outage_is_not_reported_as_a_bad_creator_name(api, sources_of_its_own):
+    from forge.core import qdrant_client
+    from forge.core.errors import BackendUnavailable
+
+    with patch.object(qdrant_client, "has_creator", side_effect=BackendUnavailable("vector database")):
+        resp = api.post("/api/ingest/documents", data={"creator": "team@example.com"},
+                        files={"file": ("a.txt", b"Some text to store.", "text/plain")})
+    assert resp.status_code == 503, resp.text
+
+
+def test_a_creator_the_cleanup_has_removed_can_bring_documents_back(api, sources_of_its_own):
+    from tests.cleanup_api import decided
+
+    decided(creator="team@example.com")
+    resp = api.post("/api/ingest/documents", data={"creator": "team@example.com", "restore": "true"},
+                    files={"file": ("old.txt", b"Some text to store.", "text/plain")})
+    assert resp.status_code == 200, resp.text

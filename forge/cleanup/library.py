@@ -20,7 +20,7 @@ from forge.cleanup.record import Decision, Replacement, State, Step
 from forge.core import qdrant_client
 from forge.core.errors import BackendUnavailable
 from forge.core.utils import moment, now_iso
-from forge.ingest.document_loader import is_withdrawn
+from forge.ingest.document_loader import is_withdrawn, notice_sentence
 from forge.ingest.upserter import changing, stored_name
 
 PUBLISHED = ("document", "blog")
@@ -246,16 +246,29 @@ def standing(document: Document) -> Decision:
         return decision
     marks = document.marks
     outdated = bool(marks.get("withdrawn"))
+    reason = marks.get("reason", "withdrawn") if outdated else None
     return Decision(
         creator=document.creator, source=document.source, title=document.title,
         fingerprint=document.fingerprint,
         history=(Step(state="hidden" if marks.get("hidden") else "outdated" if outdated else "current",
                       by="upload", at=document.stored_at),),
-        reason=marks.get("reason", "withdrawn") if outdated else None,
+        reason=reason,
         replaced_by=Replacement(title=marks["replaced_by"]) if marks.get("replaced_by") else None,
         required_for=marks.get("required_for"),
         sketch=document.sketch if outdated else "",
     )
+
+
+def went_by(document: Document, decision: Decision) -> dict:
+    """What an upload's mark went by, to show in the list: an upload says so nowhere else.
+
+    Not part of the decision. A run tells a mark that a person made by what it names as found by.
+    """
+    if (decision.decided_by != "upload" or decision.found_by or decision.reason != "withdrawn"
+            or not is_withdrawn(document.opening)):
+        return {}
+    return {"found_by": "withdrawal notice", "evidence": notice_sentence(document.opening)[:1000],
+            "evidence_from": document.called}
 
 
 def is_older(stored_at: str, removal: Decision) -> bool:

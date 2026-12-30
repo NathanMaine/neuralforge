@@ -44,6 +44,35 @@ _auto_capture_stats: dict[str, Any] = {
 }
 
 
+def _has_already(creator: str) -> bool:
+    """Whether documents, a clean-up decision or a source are kept under this name. Blocking."""
+    if qdrant_client.has_creator(creator):
+        return True
+    if any(decision.creator == creator for decision in record.load().values()):
+        return True  # what was removed can be brought back
+    try:
+        return any(source.get("creator") == creator for source in load_sources())
+    except SourcesUnreadable:
+        return False
+
+
+async def _refuse_personal_creator(creator: str) -> None:
+    """The creator names the expert and is shown everywhere. Masked, two people could become one.
+
+    A name that is in use already stays usable: it was not checked when it came in.
+    """
+    if not scrub_pii(creator)[1]:
+        return
+    try:
+        known = await asyncio.to_thread(_has_already, creator)
+    except (BackendUnavailable, RecordUnavailable) as exc:
+        raise HTTPException(status_code=503, detail=f"Nothing was stored: {exc}")
+    if not known:
+        raise HTTPException(status_code=422, detail=(
+            "Nothing was stored: the creator name looks like personal data. Use a name "
+            "without an email address, a phone number or another number like that."))
+
+
 # --- Request models ---
 
 class BlogScrapeRequest(BaseModel):
@@ -144,6 +173,7 @@ async def upload_document(
     A text that was removed as outdated is refused, unless ``restore`` is set. That brings a
     hidden one back too.
     """
+    await _refuse_personal_creator(creator)
     # Validate extension
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in LOADERS:
@@ -323,6 +353,7 @@ async def delete_document(
 @router.post("/blog")
 async def trigger_blog_scrape(req: BlogScrapeRequest):
     """Trigger a blog scrape for the given URL."""
+    await _refuse_personal_creator(req.creator)
     await _require_public_url(req.url)
     source = {
         "url": req.url,
@@ -362,6 +393,7 @@ async def list_sources():
 @router.post("/sources")
 async def create_source(req: AddSourceRequest):
     """Add a new blog/content source."""
+    await _refuse_personal_creator(req.creator)
     await _require_public_url(req.url)
     try:
         entry = add_source(
@@ -386,6 +418,7 @@ async def upload_conversation(
     fmt: Optional[str] = Form(None),
 ):
     """Upload and mine a conversation file (Claude, ChatGPT, Slack, JSONL, MD)."""
+    await _refuse_personal_creator(creator)
     content = await _read_upload(file)
     text = content.decode("utf-8-sig", errors="replace")
 
@@ -425,6 +458,7 @@ async def auto_capture(req: AutoCaptureRequest):
     Accepts a list of messages and ingests them into the knowledge base.
     """
     global _auto_capture_stats
+    await _refuse_personal_creator(req.creator)
 
     if not req.messages:
         return {"captured": 0, "message": "No messages to capture"}
