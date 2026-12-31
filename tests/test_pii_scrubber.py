@@ -396,3 +396,38 @@ class TestASecondLook:
     ])
     def test_more_that_stays(self, text):
         assert scrub_pii(text) == (text, {})
+
+
+@pytest.mark.parametrize("text, masked", [
+    ("peer 2001:0db8:85a3:0000:0000:8a2e:0370:7334:8080 up", "peer [REDACTED]:8080 up"),
+    ("to fe80:0000:0000:0000:01ff:fe23:4567:890a:443.", "to [REDACTED]:443."),
+    ("IP:2001:db8:1:2:3:4:5:6:22, then retry", "IP:[REDACTED]:22, then retry"),
+    ("via FD12:3456:789a:0001:0000:0000:0000:0001:5432", "via [REDACTED]:5432"),
+])
+def test_a_full_address_with_its_port_after_it(text, masked):
+    assert scrub_pii(text) == (masked, {"ip_address": 1})
+
+
+@pytest.mark.parametrize("text", [
+    "aaaa:bbbb:cccc:dddd:eeee:ffff:aaaa:bbbb:1234:5678",        # ten groups: a longer list, not an address
+    "key 1f:2e:3d:4c:5b:6a:79:88:97:a6:b5:c4:d3:e2:f1:00 ok",   # a fingerprint
+    "rows 1001:1002:1003:1004:1005:1006:1007:1008:1009:1010",
+])
+def test_a_longer_list_is_not_an_address_with_a_port(text):
+    assert scrub_pii(text) == (text, {})
+
+
+@pytest.mark.parametrize("text", [
+    "3000:3001:3002:3003:3004:3005:3006:3007:3008",   # ports, or any list of nine numbers
+    "2024:01:02:03:04:05:06:07:08",
+])
+def test_nine_numbers_in_a_row_are_not_an_address(text):
+    assert scrub_pii(text) == (text, {})
+
+
+@pytest.mark.parametrize("text, masked", [
+    ("at 2001:4860:4860:0000:0000:0000:0000:8888:443", "at [REDACTED]:443"),   # no hex letter
+    ("at 2001:db8:1:2:3:4:5:6:8080.Done", "at [REDACTED]:8080.Done"),
+])
+def test_an_address_with_a_port_in_other_surroundings(text, masked):
+    assert scrub_pii(text) == (masked, {"ip_address": 1})

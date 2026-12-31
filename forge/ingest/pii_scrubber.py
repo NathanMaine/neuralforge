@@ -78,6 +78,14 @@ def _ipv6(found: re.Match) -> Optional[str]:
     return address
 
 
+def _full_address(found: re.Match) -> Optional[str]:
+    """Eight groups that are no plain list of numbers: one has a letter, or is all zeros as addresses write it."""
+    groups = found["hide"].split(":")
+    if not any(group in ("0", "0000") or any(c.isalpha() for c in group) for group in groups):
+        return None
+    return _ipv6(found)
+
+
 def _international(found: re.Match) -> Optional[str]:
     """A number written with a "+", without what follows it, or None if it is something else."""
     number = found["hide"]
@@ -123,6 +131,15 @@ _CHECKED: tuple[tuple[str, re.Pattern, Callable[[re.Match], Optional[str]]], ...
         r"(?<![^\W_])(?<![0-9A-Fa-f]{4}:)(?P<hide>[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){1,6}"
         r"(?::(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9A-Fa-f]{0,4}))?)(?![^\W_])(?!:[0-9A-Fa-f:])(?!\.\d)"),
         _ipv6),
+    # All eight groups written out, then ":port". The pattern above takes no address that a ":" and
+    # digits follow, since that can be the middle of a longer list. A key of nine groups has the same
+    # shape, so only the ranges that machines use: global (2000::/3), private and link local, and not
+    # nine numbers in a row.
+    ("ip_address", re.compile(
+        r"(?<![^\W_])(?<![0-9A-Fa-f]{4}:)(?P<hide>(?:[23][0-9A-Fa-f]{3}|[Ff][CcDd][0-9A-Fa-f]{2}|[Ff][Ee][89AaBb][0-9A-Fa-f])"
+        r"(?::[0-9A-Fa-f]{1,4}){7})"
+        r"(?=:\d{1,5}(?![^\W_])(?!:[0-9A-Fa-f])(?!\.\d))"),
+        _full_address),
     # "+1" numbers are US ones, which the phone pattern above takes. Either groups after a country
     # code, with or without the area code written into it, or 10 to 13 digits run together. Not a
     # date: "+2024-01-15" is an added line.

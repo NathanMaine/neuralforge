@@ -21,7 +21,7 @@
 [![Latest release](docs/badges/release.svg)](https://github.com/NathanMaine/neuralforge/releases)
 [![Python 3.12](docs/badges/python.svg)](docs/SETUP_WITHOUT_GPU.md#what-you-need)
 [![License: Apache 2.0](docs/badges/license.svg)](LICENSE)
-[![Status: working software, before 1.0](docs/badges/status.svg)](#status-and-known-limitations)
+[![Status: working software, before 1.0](docs/badges/status.svg)](#current-status)
 
 </div>
 
@@ -36,11 +36,30 @@
 
 </div>
 
-> **Status: working software, version 0.2.0 (before 1.0).** Ingestion, retrieval, chat, guardrails and expert discovery have been run end to end on a laptop with a CPU-only Triton and Ollama standing in for NIM ([setup](docs/SETUP_WITHOUT_GPU.md)). On an NVIDIA DGX Spark, ingestion, retrieval, chat and guardrails have been run with Triton on the GPU, cuGraph installed and the bundled NIM container serving Llama 3.1 8B. It is not production-ready: on the 60-question evaluation set, 37 and 39 answers were fully correct in two runs, access is one shared key without users or roles, the API runs as a single process, the data clean-up has not been run on the DGX Spark, and x86 hosts have not been tried. See [Status and Known Limitations](#status-and-known-limitations).
+## What It Is
+
+NeuralForge is a private question-answering system for your own documents that runs on your own hardware. You upload files and blogs under the name of whoever wrote them. You then search them, or ask a model on your machine a question and get an answer that lists whose passages it was given. It also compares what your experts say, records where they disagree, and finds documents that have gone out of date so that you can take them out of the answers.
+
+It is for one person or a small team that cannot send documents to a cloud service. You use it through a web dashboard, an OpenAI-compatible endpoint, a REST API or an MCP client.
+
+## Current Status
+
+> **Status: working software, version 0.2.0 (before 1.0), as of 2026-12-30. Not production-ready.**
+
+| | |
+|:---|:---|
+| **Built** | Ingestion with attribution, hybrid retrieval, chat with guardrails, expert discovery, a knowledge graph, data clean-up, dashboard, REST and MCP |
+| **Checked on the current code** | 3401 automated tests passed and 2 skipped; ruff is clean on `forge`, `tests` and `scripts`, and mypy on `forge` |
+| **Run end to end, on earlier code** | On a laptop with a CPU-only Triton and Ollama standing in for NIM ([setup](docs/SETUP_WITHOUT_GPU.md)): ingestion, retrieval, chat, guardrails and expert discovery. On an NVIDIA DGX Spark: ingestion, retrieval, chat and guardrails, with Triton on the GPU, cuGraph installed and the bundled NIM serving Llama 3.1 8B |
+| **Answer quality** | 37 and 39 of 60 [evaluation](docs/EVALUATION.md) answers fully correct in two runs on 2026-12-24, with `qwen4-35b-a3b` on a DGX Spark, not the bundled 8B NIM |
+| **Not verified** | x86 hosts and discrete GPUs, and the data clean-up on the DGX Spark |
+| **Not for** | Public use, or teams that need separate users or roles: access is one shared key, and the API runs as a single process |
+
+Details: [Status and Known Limitations](#status-and-known-limitations).
+
+---
 
 ## What It Does
-
-NeuralForge stores your documents and blogs as passages attributed to the creator you name, finds the right ones for a question, and has a model on your own hardware answer from them.
 
 | Capability | How it works |
 |:---|:---|
@@ -67,7 +86,7 @@ NeuralForge stores your documents and blogs as passages attributed to the creato
 | Withdrawn documents | They are marked when uploaded, listed after current ones, and labelled for the model. NIST SP 800-171 Rev. 2 counts as current in questions about CMMC Level 2. [How it works](#outdated-documents). |
 | Questions by number | A question that names a control, requirement or clause, such as `AC-11`, `3.5.3` or `252.204-7009`, also looks that number up, and the passages that define it come first. [How it works](#questions-that-name-a-control). |
 | Guardrails | With guardrails on, a rail that cannot run fails the request. Only the latest user message is judged, and the `X-NeuralForge-Bypass` header skips the rails. |
-| Privacy | Details joined to a file name by underscores are masked too, and Qdrant no longer reports usage statistics. |
+| Privacy | Details joined to a file name by underscores are masked too, and Qdrant no longer reports usage statistics. More forms of personal data are masked, including a full IPv6 address with a port after it ([what counts](docs/INGESTION_GUIDE.md#pii-masking)). |
 | GPU | On the GPU, Triton releases the extra memory its arena grew to after each request; cuGraph scores nodes that have no edges. |
 
 <table>
